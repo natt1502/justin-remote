@@ -318,6 +318,7 @@
     const proto = location.protocol === "https:" ? "wss" : "ws";
     ws = new WebSocket(`${proto}://${location.host}/ws`);
     ws.onopen = () => {
+      $("offlineBanner")?.classList.add("hidden");
       if (selectedId) sendWs({ type: "select_device", deviceId: selectedId });
     };
     ws.onmessage = (ev) => {
@@ -352,6 +353,7 @@
     };
     ws.onclose = () => {
       $("statusDot").className = "dot err";
+      $("offlineBanner")?.classList.remove("hidden");
       setTimeout(connectWs, 300);
     };
   }

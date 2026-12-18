@@ -3,6 +3,7 @@ resolver = "2"
 members = [
     "crates/justin-remote-core",
     "crates/justin-remote-server",
+    "crates/justin-remote-ios",
 ]
 
 [workspace.package]

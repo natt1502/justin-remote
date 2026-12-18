@@ -121,7 +121,15 @@ pub fn build_router(ctx: Arc<HubContext>) -> Router {
     Router::new()
         .route(
             "/",
-            get(|| async { ([(header::CACHE_CONTROL, "no-store")], Html(INDEX_HTML)) }),
+            get(|| async {
+                (
+                    [
+                        (header::CACHE_CONTROL, "no-cache"),
+                        (header::ETAG, "\"jr-v102\""),
+                    ],
+                    Html(INDEX_HTML),
+                )
+            }),
         )
         .route(
             "/app.css",
@@ -129,7 +137,8 @@ pub fn build_router(ctx: Arc<HubContext>) -> Router {
                 (
                     [
                         (header::CONTENT_TYPE, "text/css; charset=utf-8"),
-                        (header::CACHE_CONTROL, "no-store"),
+                        (header::CACHE_CONTROL, "no-cache"),
+                        (header::ETAG, "\"jr-v102\""),
                     ],
                     APP_CSS,
                 )
@@ -144,7 +153,8 @@ pub fn build_router(ctx: Arc<HubContext>) -> Router {
                             header::CONTENT_TYPE,
                             "application/javascript; charset=utf-8",
                         ),
-                        (header::CACHE_CONTROL, "no-store"),
+                        (header::CACHE_CONTROL, "no-cache"),
+                        (header::ETAG, "\"jr-v102\""),
                     ],
                     APP_JS,
                 )
@@ -169,6 +179,7 @@ pub fn build_router(ctx: Arc<HubContext>) -> Router {
         .route("/qr.svg", get(get_qr_svg))
         .route("/api/devices", get(api_list_devices))
         .route("/api/devices/add", post(api_add_device))
+        .route("/api/devices/discovered", post(api_discovered_device))
         .route("/api/devices/scan", post(api_scan_devices))
         .route("/api/devices/:id", delete(api_delete_device))
         .route("/api/devices/:id/pair/start", post(api_pair_start))
@@ -194,6 +205,17 @@ pub async fn serve_on_listener(listener: TcpListener, ctx: Arc<HubContext>) -> R
     )
     .await?;
     Ok(())
+}
+
+pub async fn serve_on_loopback_ephemeral(
+    ctx: Arc<HubContext>,
+) -> Result<(u16, tokio::task::JoinHandle<()>)> {
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let port = listener.local_addr()?.port();
+    let handle = tokio::spawn(async move {
+        let _ = serve_on_listener(listener, ctx).await;
+    });
+    Ok((port, handle))
 }
 
 async fn get_qr_svg(State(ctx): State<Arc<HubContext>>) -> impl IntoResponse {
@@ -239,6 +261,33 @@ async fn api_add_device(
         last_seen_ms: 0,
     }) {
         Ok(rec) => (StatusCode::OK, Json(serde_json::json!(rec))).into_response(),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({"error": e.to_string()})),
+        )
+            .into_response(),
+    }
+}
+
+#[derive(Deserialize)]
+struct DiscoveredDeviceBody {
+    id: String,
+    name: String,
+    host: String,
+    remote_port: Option<u16>,
+}
+
+async fn api_discovered_device(
+    State(ctx): State<Arc<HubContext>>,
+    Json(body): Json<DiscoveredDeviceBody>,
+) -> impl IntoResponse {
+    match ctx.store.upsert_discovered(
+        &body.id,
+        &body.name,
+        body.host.trim(),
+        body.remote_port.unwrap_or(6466),
+    ) {
+        Ok(()) => (StatusCode::OK, Json(serde_json::json!({"ok": true}))).into_response(),
         Err(e) => (
             StatusCode::INTERNAL_SERVER_ERROR,
             Json(serde_json::json!({"error": e.to_string()})),

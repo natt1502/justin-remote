@@ -1,0 +1,49 @@
+name: Build iOS IPA
+
+on:
+  push:
+    branches: [ main ]
+  workflow_dispatch:
+
+jobs:
+  build-ios:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust for iOS (aarch64-apple-ios)
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-ios
+
+      - name: Build Rust static library (justin-remote-ios)
+        run: |
+          cargo build --release --target aarch64-apple-ios -p justin-remote-ios
+          mkdir -p ios/Vendor
+          cp target/aarch64-apple-ios/release/libjustin_remote_ios.a ios/Vendor/
+
+      - name: Generate Xcode project and build unsigned IPA
+        run: |
+          brew install xcodegen
+          cd ios
+          xcodegen generate
+          xcodebuild -project JustinRemote.xcodeproj \
+            -scheme JustinRemote \
+            -configuration Release \
+            -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            ARCHS=arm64 \
+            CONFIGURATION_BUILD_DIR="$PWD/build/Release-iphoneos" \
+            build
+          mkdir -p Payload
+          cp -R build/Release-iphoneos/JustinRemote.app Payload/
+          zip -qry ../JustinRemote.ipa Payload
+
+      - name: Upload JustinRemote.ipa
+        uses: actions/upload-artifact@v4
+        with:
+          name: JustinRemote-ipa
+          path: JustinRemote.ipa

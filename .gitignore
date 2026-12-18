@@ -5,3 +5,7 @@ Cargo.lock
 devices.json
 *.log
 bin/*.exe
+*.der
+*.ipa
+ios/Vendor/*.a
+ios/*.xcodeproj

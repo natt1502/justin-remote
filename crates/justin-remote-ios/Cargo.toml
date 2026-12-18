@@ -1,0 +1,12 @@
+[package]
+name = "justin-remote-ios"
+version.workspace = true
+edition.workspace = true
+
+[lib]
+name = "justin_remote_ios"
+crate-type = ["staticlib", "rlib"]
+
+[dependencies]
+justin-remote-core = { path = "../justin-remote-core", default-features = false }
+tokio = { version = "1", features = ["rt-multi-thread", "net"] }

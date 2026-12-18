@@ -1,0 +1,29 @@
+name: JustinRemote
+options:
+  bundleIdPrefix: vn.justindo
+  deploymentTarget:
+    iOS: "15.0"
+targets:
+  JustinRemote:
+    type: application
+    platform: iOS
+    sources:
+      - path: JustinRemote
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: vn.justindo.remote
+        INFOPLIST_FILE: JustinRemote/Info.plist
+        SWIFT_OBJC_BRIDGING_HEADER: JustinRemote/Bridge/justin_remote_ios.h
+        LIBRARY_SEARCH_PATHS:
+          - $(PROJECT_DIR)/Vendor
+        OTHER_LDFLAGS:
+          - -ljustin_remote_ios
+          - -lresolv
+        SWIFT_VERSION: "5.0"
+        TARGETED_DEVICE_FAMILY: "1"
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        ENABLE_BITCODE: NO
+    dependencies:
+      - sdk: Foundation.framework
+      - sdk: Network.framework
+      - sdk: Security.framework
