@@ -52,6 +52,7 @@ impl HubContext {
                 paired: false,
                 auth_token: None,
                 last_seen_ms: 0,
+                custom_name: false,
             });
         }
         start_mdns_discovery(store.clone());
@@ -274,6 +275,7 @@ async fn api_add_device(
         paired: false,
         auth_token: None,
         last_seen_ms: 0,
+        custom_name: !body.name.trim().is_empty(),
     }) {
         Ok(rec) => {
             if protocol != TvProtocol::AndroidTv {

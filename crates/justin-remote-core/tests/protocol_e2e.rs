@@ -282,6 +282,7 @@ async fn test_mock_android_tv_v2_pairing_remote_ime_and_ws_e2e() {
             paired: false,
             auth_token: None,
             last_seen_ms: 0,
+            custom_name: false,
         })
         .unwrap();
 

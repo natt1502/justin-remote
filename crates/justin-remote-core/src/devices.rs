@@ -33,6 +33,8 @@ pub struct DeviceRecord {
     pub auth_token: Option<String>,
     #[serde(default)]
     pub last_seen_ms: i64,
+    #[serde(default)]
+    pub custom_name: bool,
 }
 
 fn default_remote_port() -> u16 {
@@ -89,7 +91,10 @@ impl DeviceStore {
         record.last_seen_ms = now_ms();
         if let Ok(mut guard) = self.devices.write() {
             if let Some(existing) = guard.iter_mut().find(|d| d.id == record.id) {
-                existing.name = record.name.clone();
+                if !existing.custom_name || record.custom_name {
+                    existing.name = record.name.clone();
+                }
+                existing.custom_name = existing.custom_name || record.custom_name;
                 existing.host = record.host.clone();
                 existing.protocol = record.protocol;
                 existing.remote_port = record.remote_port;
@@ -140,7 +145,11 @@ impl DeviceStore {
                     host_changed = true;
                 }
                 existing.host = host.to_string();
-                if !name.is_empty() {
+                if !name.is_empty()
+                    && (!existing.custom_name
+                        || existing.name.is_empty()
+                        || existing.name == existing.host)
+                {
                     existing.name = name.to_string();
                 }
                 existing.remote_port = remote_port;
@@ -161,6 +170,7 @@ impl DeviceStore {
                     paired: false,
                     auth_token: None,
                     last_seen_ms: now_ms(),
+                    custom_name: false,
                 });
             }
             self.persist_locked(&guard)?;
@@ -177,6 +187,7 @@ impl DeviceStore {
         if let Ok(mut guard) = self.devices.write() {
             if let Some(existing) = guard.iter_mut().find(|d| d.id == id) {
                 existing.name = trimmed.to_string();
+                existing.custom_name = true;
                 existing.last_seen_ms = now_ms();
                 updated = Some(existing.clone());
             }
@@ -231,5 +242,100 @@ impl DeviceStore {
         fs::write(&tmp, data)?;
         fs::rename(&tmp, &self.path)?;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn temp_data_dir(tag: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "justin_remote_devices_test_{tag}_{}_{}",
+            std::process::id(),
+            now_ms()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn rename_persists_across_rediscovery_and_reload() {
+        let dir = temp_data_dir("rename_persist");
+        let store = DeviceStore::load_or_init(&dir).unwrap();
+
+        store
+            .upsert_discovered_with_proto(
+                "tv-1",
+                "OUR TV",
+                "192.168.1.11",
+                6466,
+                TvProtocol::AndroidTv,
+            )
+            .unwrap();
+        assert_eq!(store.get("tv-1").unwrap().name, "OUR TV");
+
+        let renamed = store.rename("tv-1", "TV TCL").unwrap().unwrap();
+        assert_eq!(renamed.name, "TV TCL");
+        assert!(renamed.custom_name);
+
+        store
+            .upsert_discovered_with_proto(
+                "tv-1",
+                "OUR TV",
+                "192.168.1.11",
+                6466,
+                TvProtocol::AndroidTv,
+            )
+            .unwrap();
+        assert_eq!(store.get("tv-1").unwrap().name, "TV TCL");
+
+        let reloaded = DeviceStore::load_or_init(&dir).unwrap();
+        reloaded
+            .upsert_discovered_with_proto(
+                "tv-1",
+                "OUR TV",
+                "192.168.1.11",
+                6466,
+                TvProtocol::AndroidTv,
+            )
+            .unwrap();
+        let dev = reloaded.get("tv-1").unwrap();
+        assert_eq!(dev.name, "TV TCL");
+        assert!(dev.custom_name);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn unrenamed_device_updates_discovered_name() {
+        let dir = temp_data_dir("unrenamed_update");
+        let store = DeviceStore::load_or_init(&dir).unwrap();
+
+        store
+            .upsert_discovered_with_proto(
+                "tv-2",
+                "Old Name",
+                "192.168.1.22",
+                6466,
+                TvProtocol::AndroidTv,
+            )
+            .unwrap();
+        store
+            .upsert_discovered_with_proto(
+                "tv-2",
+                "New Name",
+                "192.168.1.22",
+                6466,
+                TvProtocol::AndroidTv,
+            )
+            .unwrap();
+
+        let dev = store.get("tv-2").unwrap();
+        assert_eq!(dev.name, "New Name");
+        assert!(!dev.custom_name);
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }
