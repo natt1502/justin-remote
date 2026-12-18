@@ -5,10 +5,24 @@ struct TvDevice: Codable, Identifiable, Equatable {
     let id: String
     let name: String
     let host: String
+    let protocolType: String?
     let remote_port: UInt16
     let pair_port: UInt16
     let companion_port: UInt16
     let paired: Bool
+
+    enum CodingKeys: String, CodingKey {
+        case id, name, host, remote_port, pair_port, companion_port, paired
+        case protocolType = "protocol"
+    }
+
+    var brandLabel: String {
+        switch protocolType {
+        case "samsung_tizen": return "Samsung"
+        case "lg_webos": return "LG webOS"
+        default: return "Android TV"
+        }
+    }
 }
 
 struct TvRemoteState: Codable {
@@ -29,6 +43,12 @@ struct JustinPlayerStatus: Codable {
     var activeSub: String?
     var aiSubActive: Bool = false
     var dubEnabled: Bool = false
+}
+
+enum PairStartMode {
+    case failed
+    case pin
+    case tvPrompt
 }
 
 @MainActor
@@ -55,13 +75,14 @@ final class RemoteViewModel: ObservableObject {
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         hubPort = dir.path.withCString { jr_start_ios_hub($0) }
 
-        scanner = BonjourScanner { [weak self] id, name, host, port in
+        scanner = BonjourScanner { [weak self] id, name, host, port, proto in
             Task { @MainActor [weak self] in
-                await self?.registerDiscovered(id: id, name: name, host: host, port: port)
+                await self?.registerDiscovered(id: id, name: name, host: host, port: port, proto: proto)
             }
         }
         scanner?.start()
         Task {
+            await triggerSsdpScan()
             await refreshDevices()
             connectWebSocket()
         }
@@ -70,7 +91,15 @@ final class RemoteViewModel: ObservableObject {
     func onBecomeActive() {
         scanner?.start()
         connectWebSocket()
-        Task { await refreshDevices() }
+        Task {
+            await triggerSsdpScan()
+            await refreshDevices()
+        }
+    }
+
+    func releaseAllHolds() {
+        guard !selectedId.isEmpty else { return }
+        sendWs(["type": "release_holds", "deviceId": selectedId])
     }
 
     private var baseURL: URL? {
@@ -78,6 +107,7 @@ final class RemoteViewModel: ObservableObject {
     }
 
     func selectDevice(_ id: String) {
+        releaseAllHolds()
         selectedId = id
         UserDefaults.standard.set(id, forKey: "jr_ios_device")
         sendWs(["type": "select_device", "deviceId": id])
@@ -96,6 +126,17 @@ final class RemoteViewModel: ObservableObject {
         guard !selectedId.isEmpty, !value.isEmpty else { return }
         Haptics.tap()
         sendWs(["type": "text", "deviceId": selectedId, "value": value, "mode": mode])
+    }
+
+    func sendTextAndSubmit(_ value: String) {
+        let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !selectedId.isEmpty, !trimmed.isEmpty else { return }
+        Haptics.tap(strong: true)
+        sendWs(["type": "text", "deviceId": selectedId, "value": trimmed, "mode": "ime"])
+        Task {
+            try? await Task.sleep(nanoseconds: 140_000_000)
+            sendKey("ENTER")
+        }
     }
 
     func launchApp(_ link: String) {
@@ -118,7 +159,18 @@ final class RemoteViewModel: ObservableObject {
     func rescan() {
         scanner?.start()
         showToast("Đang quét TV trong Wi-Fi...")
-        Task { await refreshDevices() }
+        Task {
+            await triggerSsdpScan()
+            try? await Task.sleep(nanoseconds: 900_000_000)
+            await refreshDevices()
+        }
+    }
+
+    private func triggerSsdpScan() async {
+        guard let url = baseURL?.appendingPathComponent("api/devices/scan") else { return }
+        var req = URLRequest(url: url)
+        req.httpMethod = "POST"
+        _ = try? await URLSession.shared.data(for: req)
     }
 
     func refreshDevices() async {
@@ -133,43 +185,74 @@ final class RemoteViewModel: ObservableObject {
         }
     }
 
-    func registerDiscovered(id: String, name: String, host: String, port: UInt16) async {
+    func registerDiscovered(id: String, name: String, host: String, port: UInt16, proto: String) async {
         guard let url = baseURL?.appendingPathComponent("api/devices/discovered") else { return }
         var req = URLRequest(url: url)
         req.httpMethod = "POST"
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        let body: [String: Any] = ["id": id, "name": name, "host": host, "remote_port": Int(port)]
+        let body: [String: Any] = [
+            "id": id,
+            "name": name,
+            "host": host,
+            "protocol": proto,
+            "remote_port": Int(port),
+        ]
         req.httpBody = try? JSONSerialization.data(withJSONObject: body)
         _ = try? await URLSession.shared.data(for: req)
         await refreshDevices()
     }
 
-    func addManualDevice(name: String, host: String) async {
+    func addManualDevice(name: String, host: String, proto: String) async {
         guard let url = baseURL?.appendingPathComponent("api/devices/add") else { return }
         var req = URLRequest(url: url)
         req.httpMethod = "POST"
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        req.httpBody = try? JSONSerialization.data(withJSONObject: ["name": name, "host": host])
+        req.httpBody = try? JSONSerialization.data(withJSONObject: ["name": name, "host": host, "protocol": proto])
         _ = try? await URLSession.shared.data(for: req)
         await refreshDevices()
     }
 
-    func startPairing(deviceId: String) async -> Bool {
+    func renameDevice(id: String, name: String) async {
+        guard let url = baseURL?.appendingPathComponent("api/devices/\(id)") else { return }
+        var req = URLRequest(url: url)
+        req.httpMethod = "PATCH"
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        req.httpBody = try? JSONSerialization.data(withJSONObject: ["name": name])
+        _ = try? await URLSession.shared.data(for: req)
+        await refreshDevices()
+    }
+
+    func deleteDevice(id: String) async {
+        guard let url = baseURL?.appendingPathComponent("api/devices/\(id)") else { return }
+        var req = URLRequest(url: url)
+        req.httpMethod = "DELETE"
+        _ = try? await URLSession.shared.data(for: req)
+        if selectedId == id { selectedId = "" }
+        await refreshDevices()
+    }
+
+    func startPairing(deviceId: String) async -> PairStartMode {
         pairingError = nil
-        guard let url = baseURL?.appendingPathComponent("api/devices/\(deviceId)/pair/start") else { return false }
+        guard let url = baseURL?.appendingPathComponent("api/devices/\(deviceId)/pair/start") else { return .failed }
         var req = URLRequest(url: url)
         req.httpMethod = "POST"
         guard let (data, resp) = try? await URLSession.shared.data(for: req),
               let http = resp as? HTTPURLResponse else {
             pairingError = "Không kết nối được TV"
-            return false
+            return .failed
         }
+        let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
         if http.statusCode != 200 {
-            let err = (try? JSONSerialization.jsonObject(with: data) as? [String: Any])?["error"] as? String
-            pairingError = err ?? "Không mở được ghép đôi (cổng 6467)"
-            return false
+            pairingError = (obj?["error"] as? String) ?? "Không mở được ghép đôi"
+            return .failed
         }
-        return true
+        if (obj?["mode"] as? String) == "tv_prompt" {
+            selectedId = deviceId
+            UserDefaults.standard.set(deviceId, forKey: "jr_ios_device")
+            sendWs(["type": "select_device", "deviceId": deviceId])
+            return .tvPrompt
+        }
+        return .pin
     }
 
     func finishPairing(deviceId: String, pin: String) async -> Bool {

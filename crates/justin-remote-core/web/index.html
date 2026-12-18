@@ -109,6 +109,12 @@
       </div>
     </section>
 
+    <section class="media-bar">
+      <button class="m-btn" data-key="MEDIA_REWIND">⏪ Tua lùi</button>
+      <button class="m-btn" data-key="MEDIA_PLAY_PAUSE">⏯ Phát / Dừng</button>
+      <button class="m-btn" data-key="MEDIA_FAST_FORWARD">⏩ Tua tới</button>
+    </section>
+
     <section class="app-dock">
       <button class="app-btn justin" data-launch="market://launch?id=vn.justindo.tv">Justin TV</button>
       <button class="app-btn" data-launch="market://launch?id=com.google.android.youtube.tv">YouTube</button>
@@ -155,8 +161,13 @@
         </div>
       </div>
       <form class="add-form" id="addTvForm">
-        <input type="text" id="addName" placeholder="Tên TV (VD: TV TCL)" required>
-        <input type="text" id="addHost" placeholder="IP (VD: 192.168.1.27)" required>
+        <select id="addProto">
+          <option value="android_tv">Android TV</option>
+          <option value="samsung_tizen">Samsung</option>
+          <option value="lg_webos">LG webOS</option>
+        </select>
+        <input type="text" id="addName" placeholder="Tên TV" required>
+        <input type="text" id="addHost" placeholder="IP (192.168.1.x)" required>
         <button type="submit" class="kb-btn">Thêm</button>
       </form>
       <div class="pair-foot">

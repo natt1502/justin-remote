@@ -125,14 +125,25 @@
 
   async function startPairing(dev) {
     pairingDeviceId = dev.id;
-    $("pinLabel").textContent = `Đang mở mã PIN trên ${dev.name}...`;
+    $("pinLabel").textContent = `Đang mở kết nối ghép đôi ${dev.name}...`;
     $("pinBox").classList.remove("hidden");
     const res = await fetch(`/api/devices/${encodeURIComponent(dev.id)}/pair/start`, { method: "POST" });
     const data = await res.json();
     if (!res.ok) {
-      $("pinLabel").textContent = data.error || "Không kết nối được cổng ghép đôi 6467";
+      $("pinLabel").textContent = data.error || "Không kết nối được TV";
       return;
     }
+    if (data.mode === "tv_prompt") {
+      $("pinLabel").textContent = `Hãy nhìn màn hình ${dev.name} và bấm "Cho phép (Allow)"`;
+      $("pinInput").classList.add("hidden");
+      $("btnFinishPin").classList.add("hidden");
+      selectedId = dev.id;
+      localStorage.setItem("jr_device", selectedId);
+      sendWs({ type: "select_device", deviceId: selectedId });
+      return;
+    }
+    $("pinInput").classList.remove("hidden");
+    $("btnFinishPin").classList.remove("hidden");
     $("pinLabel").textContent = `Nhập mã 6 ký tự trên màn hình ${dev.name}:`;
     $("pinInput").value = "";
     $("pinInput").focus();
@@ -294,12 +305,13 @@
 
   $("addTvForm").onsubmit = async (e) => {
     e.preventDefault();
+    const protocol = $("addProto").value;
     const name = $("addName").value.trim();
     const host = $("addHost").value.trim();
     const res = await fetch("/api/devices/add", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ name, host }),
+      body: JSON.stringify({ name, host, protocol }),
     });
     if (res.ok) {
       $("addName").value = "";

@@ -1,6 +1,6 @@
 use crate::cert::ClientIdentity;
-use crate::devices::{DeviceRecord, DeviceStore};
-use crate::discovery::{local_lan_ipv4, start_mdns_discovery};
+use crate::devices::{DeviceRecord, DeviceStore, TvProtocol};
+use crate::discovery::{local_lan_ipv4, start_mdns_discovery, start_ssdp_scan};
 use crate::justin_companion;
 use crate::pairing::PairingManager;
 use crate::proto::{direction_from_str, keycode_from_name};
@@ -45,14 +45,17 @@ impl HubContext {
                 id: "local-tv".into(),
                 name: "TV hiện tại".into(),
                 host: "127.0.0.1".into(),
+                protocol: TvProtocol::AndroidTv,
                 remote_port: 6466,
                 pair_port: 6467,
                 companion_port: 8788,
                 paired: false,
+                auth_token: None,
                 last_seen_ms: 0,
             });
         }
         start_mdns_discovery(store.clone());
+        start_ssdp_scan(store.clone());
         let pairing = PairingManager::new(identity.clone(), store.clone());
         let remote = RemoteManager::new(identity, store.clone());
         Ok(Self {
@@ -125,7 +128,7 @@ pub fn build_router(ctx: Arc<HubContext>) -> Router {
                 (
                     [
                         (header::CACHE_CONTROL, "no-cache"),
-                        (header::ETAG, "\"jr-v103\""),
+                        (header::ETAG, "\"jr-v120\""),
                     ],
                     Html(INDEX_HTML),
                 )
@@ -138,7 +141,7 @@ pub fn build_router(ctx: Arc<HubContext>) -> Router {
                     [
                         (header::CONTENT_TYPE, "text/css; charset=utf-8"),
                         (header::CACHE_CONTROL, "no-cache"),
-                        (header::ETAG, "\"jr-v103\""),
+                        (header::ETAG, "\"jr-v120\""),
                     ],
                     APP_CSS,
                 )
@@ -154,7 +157,7 @@ pub fn build_router(ctx: Arc<HubContext>) -> Router {
                             "application/javascript; charset=utf-8",
                         ),
                         (header::CACHE_CONTROL, "no-cache"),
-                        (header::ETAG, "\"jr-v103\""),
+                        (header::ETAG, "\"jr-v120\""),
                     ],
                     APP_JS,
                 )
@@ -181,7 +184,10 @@ pub fn build_router(ctx: Arc<HubContext>) -> Router {
         .route("/api/devices/add", post(api_add_device))
         .route("/api/devices/discovered", post(api_discovered_device))
         .route("/api/devices/scan", post(api_scan_devices))
-        .route("/api/devices/:id", delete(api_delete_device))
+        .route(
+            "/api/devices/:id",
+            delete(api_delete_device).patch(api_rename_device),
+        )
         .route("/api/devices/:id/pair/start", post(api_pair_start))
         .route("/api/devices/:id/pair/finish", post(api_pair_finish))
         .route("/api/justin/:id/status", get(api_justin_status))
@@ -234,6 +240,7 @@ async fn api_list_devices(State(ctx): State<Arc<HubContext>>) -> Json<Vec<Device
 struct AddDeviceBody {
     name: String,
     host: String,
+    protocol: Option<TvProtocol>,
     remote_port: Option<u16>,
     pair_port: Option<u16>,
     companion_port: Option<u16>,
@@ -249,18 +256,31 @@ async fn api_add_device(
     } else {
         body.name.trim().to_string()
     };
+    let protocol = body.protocol.unwrap_or(TvProtocol::AndroidTv);
+    let default_port = match protocol {
+        TvProtocol::AndroidTv => 6466,
+        TvProtocol::SamsungTizen => 8002,
+        TvProtocol::LgWebos => 3001,
+    };
     let id = format!("manual-{}", host.replace(['.', ':'], "-"));
     match ctx.store.upsert(DeviceRecord {
-        id,
+        id: id.clone(),
         name,
         host,
-        remote_port: body.remote_port.unwrap_or(6466),
+        protocol,
+        remote_port: body.remote_port.unwrap_or(default_port),
         pair_port: body.pair_port.unwrap_or(6467),
         companion_port: body.companion_port.unwrap_or(8788),
         paired: false,
+        auth_token: None,
         last_seen_ms: 0,
     }) {
-        Ok(rec) => (StatusCode::OK, Json(serde_json::json!(rec))).into_response(),
+        Ok(rec) => {
+            if protocol != TvProtocol::AndroidTv {
+                let _ = ctx.remote.ensure_connected(&id).await;
+            }
+            (StatusCode::OK, Json(serde_json::json!(rec))).into_response()
+        }
         Err(e) => (
             StatusCode::INTERNAL_SERVER_ERROR,
             Json(serde_json::json!({"error": e.to_string()})),
@@ -274,6 +294,7 @@ struct DiscoveredDeviceBody {
     id: String,
     name: String,
     host: String,
+    protocol: Option<TvProtocol>,
     remote_port: Option<u16>,
 }
 
@@ -281,13 +302,25 @@ async fn api_discovered_device(
     State(ctx): State<Arc<HubContext>>,
     Json(body): Json<DiscoveredDeviceBody>,
 ) -> impl IntoResponse {
-    match ctx.store.upsert_discovered(
+    let protocol = body.protocol.unwrap_or(TvProtocol::AndroidTv);
+    let default_port = match protocol {
+        TvProtocol::AndroidTv => 6466,
+        TvProtocol::SamsungTizen => 8002,
+        TvProtocol::LgWebos => 3001,
+    };
+    match ctx.store.upsert_discovered_with_proto(
         &body.id,
         &body.name,
         body.host.trim(),
-        body.remote_port.unwrap_or(6466),
+        body.remote_port.unwrap_or(default_port),
+        protocol,
     ) {
-        Ok(()) => (StatusCode::OK, Json(serde_json::json!({"ok": true}))).into_response(),
+        Ok(host_changed) => {
+            if host_changed {
+                ctx.remote.reconnect_device(&body.id).await;
+            }
+            (StatusCode::OK, Json(serde_json::json!({"ok": true}))).into_response()
+        }
         Err(e) => (
             StatusCode::INTERNAL_SERVER_ERROR,
             Json(serde_json::json!({"error": e.to_string()})),
@@ -298,7 +331,33 @@ async fn api_discovered_device(
 
 async fn api_scan_devices(State(ctx): State<Arc<HubContext>>) -> impl IntoResponse {
     start_mdns_discovery(ctx.store.clone());
+    start_ssdp_scan(ctx.store.clone());
     Json(serde_json::json!({"ok": true}))
+}
+
+#[derive(Deserialize)]
+struct RenameDeviceBody {
+    name: String,
+}
+
+async fn api_rename_device(
+    State(ctx): State<Arc<HubContext>>,
+    AxumPath(id): AxumPath<String>,
+    Json(body): Json<RenameDeviceBody>,
+) -> impl IntoResponse {
+    match ctx.store.rename(&id, &body.name) {
+        Ok(Some(rec)) => (StatusCode::OK, Json(serde_json::json!(rec))).into_response(),
+        Ok(None) => (
+            StatusCode::NOT_FOUND,
+            Json(serde_json::json!({"error": "Device not found"})),
+        )
+            .into_response(),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({"error": e.to_string()})),
+        )
+            .into_response(),
+    }
 }
 
 async fn api_delete_device(
@@ -314,8 +373,27 @@ async fn api_pair_start(
     State(ctx): State<Arc<HubContext>>,
     AxumPath(id): AxumPath<String>,
 ) -> impl IntoResponse {
+    let Some(dev) = ctx.store.get(&id) else {
+        return (
+            StatusCode::NOT_FOUND,
+            Json(serde_json::json!({"error": "Device not found"})),
+        )
+            .into_response();
+    };
+    if dev.protocol != TvProtocol::AndroidTv {
+        let _ = ctx.remote.reconnect_device(&id).await;
+        return (
+            StatusCode::OK,
+            Json(serde_json::json!({"ok": true, "mode": "tv_prompt"})),
+        )
+            .into_response();
+    }
     match ctx.pairing.start_pairing(&id, "Justin Remote").await {
-        Ok(()) => (StatusCode::OK, Json(serde_json::json!({"ok": true}))).into_response(),
+        Ok(()) => (
+            StatusCode::OK,
+            Json(serde_json::json!({"ok": true, "mode": "pin"})),
+        )
+            .into_response(),
         Err(e) => (
             StatusCode::BAD_GATEWAY,
             Json(serde_json::json!({"error": e.to_string()})),
@@ -412,6 +490,10 @@ enum ClientWsMsg {
         action: String,
         value: Option<i64>,
     },
+    ReleaseHolds {
+        #[serde(rename = "deviceId")]
+        device_id: String,
+    },
 }
 
 #[derive(Serialize)]
@@ -500,7 +582,7 @@ async fn handle_ws(socket: WebSocket, ctx: Arc<HubContext>) {
                         }
                     }
                     ClientWsMsg::LaunchApp { device_id, link } => {
-                        launch_with_smart_youtube(ctx.remote.clone(), device_id, link).await;
+                        launch_smart_app(&ctx, device_id, link).await;
                     }
                     ClientWsMsg::JustinCmd { device_id, action, value } => {
                         if let Some(dev) = ctx.store.get(&device_id) {
@@ -511,9 +593,18 @@ async fn handle_ws(socket: WebSocket, ctx: Arc<HubContext>) {
                             }
                         }
                     }
+                    ClientWsMsg::ReleaseHolds { device_id } => {
+                        let _ = ctx.remote.send_cmd(&device_id, RemoteCmd::ReleaseAllHolds).await;
+                    }
                 }
             }
         }
+    }
+    if !selected_id.is_empty() {
+        let _ = ctx
+            .remote
+            .send_cmd(&selected_id, RemoteCmd::ReleaseAllHolds)
+            .await;
     }
 }
 
@@ -525,39 +616,69 @@ pub fn smart_youtube_candidates() -> [&'static str; 3] {
     ]
 }
 
-async fn launch_with_smart_youtube(remote: RemoteManager, device_id: String, link: String) {
+async fn launch_smart_app(ctx: &Arc<HubContext>, device_id: String, link: String) {
     let normalized = if link.contains("://") || link.contains(':') {
         link
     } else {
         format!("market://launch?id={link}")
     };
-    if normalized != "market://launch?id=com.google.android.youtube.tv"
-        && normalized != "youtube:auto"
-    {
-        let _ = remote
+    let is_android = ctx
+        .store
+        .get(&device_id)
+        .map(|d| d.protocol == TvProtocol::AndroidTv)
+        .unwrap_or(true);
+    if !is_android {
+        let _ = ctx
+            .remote
             .send_cmd(&device_id, RemoteCmd::LaunchApp(normalized))
             .await;
         return;
     }
 
-    tokio::spawn(async move {
-        let initial_app = remote.get_state(&device_id).await.current_app;
-        for candidate in smart_youtube_candidates() {
-            let _ = remote
-                .send_cmd(&device_id, RemoteCmd::LaunchApp(candidate.into()))
-                .await;
-            tokio::time::sleep(std::time::Duration::from_millis(650)).await;
-            let cur = remote.get_state(&device_id).await.current_app;
-            let changed = cur.as_deref().is_some_and(|app| {
-                let low = app.to_ascii_lowercase();
-                (low.contains("tizentube") || low.contains("youtube") || low.contains("smarttube"))
-                    && cur != initial_app
-            });
-            if changed {
-                break;
+    let remote = ctx.remote.clone();
+    if normalized == "market://launch?id=com.google.android.youtube.tv"
+        || normalized == "youtube:auto"
+    {
+        tokio::spawn(async move {
+            let initial_app = remote.get_state(&device_id).await.current_app;
+            for candidate in smart_youtube_candidates() {
+                let _ = remote
+                    .send_cmd(&device_id, RemoteCmd::LaunchApp(candidate.into()))
+                    .await;
+                tokio::time::sleep(std::time::Duration::from_millis(650)).await;
+                let cur = remote.get_state(&device_id).await.current_app;
+                let changed = cur.as_deref().is_some_and(|app| {
+                    let low = app.to_ascii_lowercase();
+                    (low.contains("tizentube")
+                        || low.contains("youtube")
+                        || low.contains("smarttube"))
+                        && cur != initial_app
+                });
+                if changed {
+                    break;
+                }
             }
-        }
-    });
+        });
+        return;
+    }
+    if normalized == "https://fptplay.vn" {
+        tokio::spawn(async move {
+            for candidate in [
+                "market://launch?id=com.fplay.activity",
+                "market://launch?id=com.fptplay.activity",
+                "https://fptplay.vn",
+            ] {
+                let _ = remote
+                    .send_cmd(&device_id, RemoteCmd::LaunchApp(candidate.into()))
+                    .await;
+                tokio::time::sleep(std::time::Duration::from_millis(450)).await;
+            }
+        });
+        return;
+    }
+    let _ = remote
+        .send_cmd(&device_id, RemoteCmd::LaunchApp(normalized))
+        .await;
 }
 
 #[cfg(test)]

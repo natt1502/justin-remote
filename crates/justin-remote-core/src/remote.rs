@@ -1,12 +1,12 @@
 use crate::cert::ClientIdentity;
-use crate::devices::{DeviceRecord, DeviceStore};
+use crate::devices::{DeviceRecord, DeviceStore, TvProtocol};
 use crate::proto::remote::{
     RemoteAppLinkLaunchRequest, RemoteConfigure, RemoteDeviceInfo, RemoteEditInfo,
     RemoteImeBatchEdit, RemoteImeObject, RemoteKeyInject, RemoteMessage, RemotePingResponse,
     RemoteSetActive,
 };
 use crate::proto::{encode_frame, FrameDecoder, FEATURE_MASK_ALL};
-use crate::{CoreError, Result};
+use crate::{lg_webos, samsung_tizen, CoreError, Result};
 use prost::Message;
 use rustls::pki_types::ServerName;
 use serde::Serialize;
@@ -19,6 +19,7 @@ use tokio::sync::{broadcast, mpsc, Mutex};
 use tokio::time::{sleep, timeout};
 use tokio_rustls::client::TlsStream;
 use tokio_rustls::TlsConnector;
+use unicode_normalization::UnicodeNormalization;
 
 #[derive(Debug, Clone, Serialize, Default)]
 #[serde(rename_all = "camelCase")]
@@ -40,6 +41,7 @@ pub enum RemoteCmd {
     Key { key_code: i32, direction: i32 },
     Text(String),
     LaunchApp(String),
+    ReleaseAllHolds,
 }
 
 struct SessionHandle {
@@ -83,7 +85,7 @@ impl RemoteManager {
 
         let init_state = TvRemoteState {
             device_id: dev.id.clone(),
-            connecting: dev.paired,
+            connecting: dev.paired || dev.protocol != TvProtocol::AndroidTv,
             ..Default::default()
         };
         let state = Arc::new(Mutex::new(init_state.clone()));
@@ -105,6 +107,11 @@ impl RemoteManager {
         });
 
         Ok(init_state)
+    }
+
+    pub async fn reconnect_device(&self, device_id: &str) {
+        self.disconnect(device_id).await;
+        let _ = self.ensure_connected(device_id).await;
     }
 
     pub async fn get_state(&self, device_id: &str) -> TvRemoteState {
@@ -133,7 +140,9 @@ impl RemoteManager {
     }
 
     pub async fn disconnect(&self, device_id: &str) {
-        self.sessions.lock().await.remove(device_id);
+        if let Some(h) = self.sessions.lock().await.remove(device_id) {
+            let _ = h.tx.try_send(RemoteCmd::ReleaseAllHolds);
+        }
     }
 }
 
@@ -147,14 +156,13 @@ async fn run_remote_loop(
 ) {
     let mut backoff_ms = 500u64;
     while let Some(dev) = store.get(&initial_dev.id) {
-        if !dev.paired {
+        if dev.protocol == TvProtocol::AndroidTv && !dev.paired {
             update_state(&state, &events, |s| {
                 s.connected = false;
                 s.connecting = false;
                 s.last_error = Some("TV chưa ghép đôi".into());
             })
             .await;
-            // Wait briefly for pairing or exit command
             tokio::select! {
                 cmd = rx.recv() => {
                     if cmd.is_none() { break; }
@@ -170,7 +178,19 @@ async fn run_remote_loop(
         })
         .await;
 
-        match connect_and_serve(&dev, &identity, &state, &events, &mut rx).await {
+        let res = match dev.protocol {
+            TvProtocol::AndroidTv => {
+                connect_and_serve(&dev, &identity, &state, &events, &mut rx).await
+            }
+            TvProtocol::SamsungTizen => {
+                samsung_tizen::run_session(&dev, &identity, &store, &state, &events, &mut rx).await
+            }
+            TvProtocol::LgWebos => {
+                lg_webos::run_session(&dev, &identity, &store, &state, &events, &mut rx).await
+            }
+        };
+
+        match res {
             Ok(should_stop) => {
                 if should_stop {
                     break;
@@ -221,6 +241,7 @@ async fn connect_and_serve(
 
     let mut decoder = FrameDecoder::default();
     let mut read_buf = [0u8; 4096];
+    let mut active_hold_key: Option<i32> = None;
     let mut ctx = ServerSessionCtx {
         active_features: FEATURE_MASK_ALL,
         configured: false,
@@ -246,12 +267,34 @@ async fn connect_and_serve(
             }
             maybe_cmd = rx.recv() => {
                 let Some(cmd) = maybe_cmd else {
+                    if let Some(kc) = active_hold_key.take() {
+                        let _ = send_remote_cmd(&mut tls, RemoteCmd::Key { key_code: kc, direction: 2 }, ctx.ime_counter, ctx.field_counter).await;
+                    }
                     return Ok(true);
                 };
                 if !ctx.configured {
                     continue;
                 }
-                send_remote_cmd(&mut tls, cmd, ctx.ime_counter, ctx.field_counter).await?;
+                match cmd {
+                    RemoteCmd::ReleaseAllHolds => {
+                        if let Some(kc) = active_hold_key.take() {
+                            send_remote_cmd(&mut tls, RemoteCmd::Key { key_code: kc, direction: 2 }, ctx.ime_counter, ctx.field_counter).await?;
+                        }
+                    }
+                    RemoteCmd::Key { key_code, direction: 1 } => {
+                        active_hold_key = Some(key_code);
+                        send_remote_cmd(&mut tls, RemoteCmd::Key { key_code, direction: 1 }, ctx.ime_counter, ctx.field_counter).await?;
+                    }
+                    RemoteCmd::Key { key_code, direction: 2 } => {
+                        if active_hold_key == Some(key_code) {
+                            active_hold_key = None;
+                        }
+                        send_remote_cmd(&mut tls, RemoteCmd::Key { key_code, direction: 2 }, ctx.ime_counter, ctx.field_counter).await?;
+                    }
+                    other => {
+                        send_remote_cmd(&mut tls, other, ctx.ime_counter, ctx.field_counter).await?;
+                    }
+                }
             }
         }
     }
@@ -296,7 +339,7 @@ async fn handle_server_message(
                     unknown1: 1,
                     unknown2: "1".into(),
                     package_name: "atvremote".into(),
-                    app_version: "1.0.0".into(),
+                    app_version: "1.2.0".into(),
                 }),
             }),
             ..Default::default()
@@ -390,10 +433,11 @@ async fn send_remote_cmd(
             ..Default::default()
         },
         RemoteCmd::Text(text) => {
-            if text.is_empty() {
+            let nfc: String = text.nfc().collect();
+            if nfc.is_empty() {
                 return Ok(());
             }
-            let utf16_len = text.encode_utf16().count() as i32;
+            let utf16_len = nfc.encode_utf16().count() as i32;
             RemoteMessage {
                 remote_ime_batch_edit: Some(RemoteImeBatchEdit {
                     ime_counter,
@@ -403,7 +447,7 @@ async fn send_remote_cmd(
                         text_field_status: Some(RemoteImeObject {
                             start: utf16_len,
                             end: utf16_len,
-                            value: text,
+                            value: nfc,
                         }),
                     }],
                 }),
@@ -414,6 +458,7 @@ async fn send_remote_cmd(
             remote_app_link_launch_request: Some(RemoteAppLinkLaunchRequest { app_link }),
             ..Default::default()
         },
+        RemoteCmd::ReleaseAllHolds => return Ok(()),
     };
     send_remote(tls, &msg).await
 }

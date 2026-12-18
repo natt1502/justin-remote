@@ -344,6 +344,23 @@ input {
 .j-btn.play { background: var(--accent); border-color: transparent; }
 .j-chip.active { background: var(--text); color: #09090b; }
 
+.media-bar {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 6px;
+}
+.m-btn {
+  padding: 7px 4px;
+  border-radius: 12px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.m-btn:active { transform: scale(0.95); background: var(--surface-2); color: var(--text); }
+
 .app-dock {
   display: grid;
   grid-template-columns: repeat(4, 1fr);
@@ -448,7 +465,15 @@ input {
   border: 1px solid var(--border);
   font-size: 13px;
 }
-.add-form { display: grid; grid-template-columns: 1fr 1fr auto; gap: 6px; }
+.add-form { display: grid; grid-template-columns: 0.9fr 1fr 1fr auto; gap: 6px; }
+.add-form select {
+  padding: 11px 6px;
+  border-radius: 12px;
+  border: 1px solid var(--border);
+  background: var(--bg);
+  color: var(--text);
+  font-size: 13px;
+}
 .pin-row { display: grid; grid-template-columns: 1fr auto; gap: 8px; }
 .pin-label { font-size: 12px; color: var(--muted); margin-bottom: 6px; }
 .pair-foot { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }

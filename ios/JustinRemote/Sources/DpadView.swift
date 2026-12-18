@@ -34,41 +34,86 @@ private struct HoldKeyButton: View {
     let isCenter: Bool
     let onKey: (String, String) -> Void
 
-    @State private var pressed = false
+    @GestureState private var pressing = false
 
     var body: some View {
         ZStack {
             RoundedRectangle(cornerRadius: 20, style: .continuous)
-                .fill(isCenter ? Color(red: 0.898, green: 0.035, blue: 0.078) : Color(red: 0.086, green: 0.086, blue: 0.102))
+                .fill(isCenter ? Color(red: 0.898, green: 0.035, blue: 0.078) : Color.white.opacity(0.08))
                 .overlay(
                     RoundedRectangle(cornerRadius: 20, style: .continuous)
-                        .stroke(Color.white.opacity(isCenter ? 0 : 0.09), lineWidth: 1)
+                        .stroke(Color.white.opacity(isCenter ? 0.15 : 0.11), lineWidth: 1)
                 )
             if let img = systemImage {
                 Image(systemName: img)
                     .font(.system(size: 20, weight: .bold))
-                    .foregroundColor(.white)
+                    .foregroundStyle(.white)
             } else if let title {
                 Text(title)
                     .font(.system(size: 16, weight: .bold))
-                    .foregroundColor(.white)
+                    .foregroundStyle(.white)
             }
         }
-        .scaleEffect(pressed ? 0.94 : 1.0)
+        .scaleEffect(pressing ? 0.94 : 1.0)
         .gesture(
             DragGesture(minimumDistance: 0)
-                .onChanged { _ in
-                    if !pressed {
-                        pressed = true
+                .updating($pressing) { _, state, _ in
+                    if !state {
+                        state = true
                         onKey(code, "down")
                     }
                 }
                 .onEnded { _ in
-                    if pressed {
-                        pressed = false
-                        onKey(code, "up")
-                    }
+                    onKey(code, "up")
                 }
         )
+        .onChange(of: pressing) { isNowPressing in
+            if !isNowPressing {
+                onKey(code, "up")
+            }
+        }
+    }
+}
+
+struct RepeatableKeyButton<Label: View>: View {
+    let onTick: () -> Void
+    @ViewBuilder let label: () -> Label
+
+    @State private var timerTask: Task<Void, Never>?
+    @GestureState private var pressing = false
+
+    var body: some View {
+        label()
+            .scaleEffect(pressing ? 0.93 : 1.0)
+            .gesture(
+                DragGesture(minimumDistance: 0)
+                    .updating($pressing) { _, state, _ in
+                        if !state {
+                            state = true
+                            onTick()
+                            startRepeat()
+                        }
+                    }
+                    .onEnded { _ in stopRepeat() }
+            )
+            .onChange(of: pressing) { now in
+                if !now { stopRepeat() }
+            }
+    }
+
+    private func startRepeat() {
+        timerTask?.cancel()
+        timerTask = Task {
+            try? await Task.sleep(nanoseconds: 320_000_000)
+            while !Task.isCancelled {
+                onTick()
+                try? await Task.sleep(nanoseconds: 110_000_000)
+            }
+        }
+    }
+
+    private func stopRepeat() {
+        timerTask?.cancel()
+        timerTask = nil
     }
 }

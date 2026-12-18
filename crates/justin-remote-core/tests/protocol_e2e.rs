@@ -2,7 +2,7 @@ use futures_util::{SinkExt, StreamExt};
 use justin_remote_core::cert::{
     ensure_ring_provider, extract_rsa_modulus_exponent, ClientIdentity,
 };
-use justin_remote_core::devices::DeviceRecord;
+use justin_remote_core::devices::{DeviceRecord, TvProtocol};
 use justin_remote_core::proto::polo::{
     ConfigurationAck, Encoding, Options, OuterMessage, PairingRequestAck, SecretAck,
 };
@@ -275,10 +275,12 @@ async fn test_mock_android_tv_v2_pairing_remote_ime_and_ws_e2e() {
             id: "mock-tv".into(),
             name: "Mock TV".into(),
             host: "127.0.0.1".into(),
+            protocol: TvProtocol::AndroidTv,
             remote_port,
             pair_port,
             companion_port: 18788,
             paired: false,
+            auth_token: None,
             last_seen_ms: 0,
         })
         .unwrap();

@@ -1,46 +1,55 @@
 import Foundation
 
 final class BonjourScanner: NSObject, NetServiceBrowserDelegate, NetServiceDelegate {
-    private var browser: NetServiceBrowser?
-    private var resolving: [NetService] = []
-    private let onFound: (String, String, String, UInt16) -> Void
+    private var browsers: [(NetServiceBrowser, String)] = []
+    private var resolving: [(NetService, String)] = []
+    private let onFound: (String, String, String, UInt16, String) -> Void
 
-    init(onFound: @escaping (String, String, String, UInt16) -> Void) {
+    init(onFound: @escaping (String, String, String, UInt16, String) -> Void) {
         self.onFound = onFound
         super.init()
     }
 
     func start() {
         stop()
-        let b = NetServiceBrowser()
-        b.delegate = self
-        b.searchForServices(ofType: "_androidtvremote2._tcp.", inDomain: "local.")
-        browser = b
+        let targets = [
+            ("_androidtvremote2._tcp.", "android_tv"),
+            ("_samsungmsf._tcp.", "samsung_tizen"),
+            ("_webos._tcp.", "lg_webos"),
+        ]
+        for (serviceType, proto) in targets {
+            let b = NetServiceBrowser()
+            b.delegate = self
+            b.searchForServices(ofType: serviceType, inDomain: "local.")
+            browsers.append((b, proto))
+        }
     }
 
     func stop() {
-        browser?.stop()
-        browser = nil
-        resolving.forEach { $0.stop() }
+        browsers.forEach { $0.0.stop() }
+        browsers.removeAll()
+        resolving.forEach { $0.0.stop() }
         resolving.removeAll()
     }
 
     func netServiceBrowser(_ browser: NetServiceBrowser, didFind service: NetService, moreComing: Bool) {
+        let proto = browsers.first(where: { $0.0 === browser })?.1 ?? "android_tv"
         service.delegate = self
-        resolving.append(service)
+        resolving.append((service, proto))
         service.resolve(withTimeout: 5.0)
     }
 
     func netServiceDidResolveAddress(_ sender: NetService) {
+        let proto = resolving.first(where: { $0.0 === sender })?.1 ?? "android_tv"
         guard let addrs = sender.addresses else { return }
         for data in addrs {
             if let ip = ipv4String(from: data) {
                 let name = sender.name.isEmpty ? ip : sender.name
-                let slug = name.lowercased()
-                    .map { $0.isLetter || $0.isNumber ? $0 : "-" }
+                let slug = name.lowercased().map { $0.isLetter || $0.isNumber ? $0 : "-" }
                 let id = String(slug).trimmingCharacters(in: CharacterSet(charactersIn: "-"))
-                let port = sender.port > 0 ? UInt16(sender.port) : 6466
-                onFound(id.isEmpty ? "tv-\(ip)" : id, name, ip, port)
+                let fallbackPort: UInt16 = proto == "samsung_tizen" ? 8002 : (proto == "lg_webos" ? 3001 : 6466)
+                let port = sender.port > 0 ? UInt16(sender.port) : fallbackPort
+                onFound(id.isEmpty ? "tv-\(ip)" : id, name, ip, port, proto)
                 break
             }
         }

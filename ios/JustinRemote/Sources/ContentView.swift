@@ -4,12 +4,13 @@ struct ContentView: View {
     @ObservedObject var vm: RemoteViewModel
     @AppStorage("jr_ios_mode") private var mode = "touch"
     @AppStorage("jr_ios_justin_force") private var forceJustin = false
+    @AppStorage("jr_touch_sens") private var touchSensitivity = "medium"
     @State private var hapticOn = Haptics.enabled
     @State private var showKeyboard = false
     @State private var showPair = false
     @State private var showPrefs = false
 
-    private let surface = Color(red: 0.086, green: 0.086, blue: 0.102)
+    private let surface = Color.white.opacity(0.08)
     private let bg = Color(red: 0.035, green: 0.035, blue: 0.043)
 
     var body: some View {
@@ -22,7 +23,9 @@ struct ContentView: View {
 
                 Group {
                     if mode == "touch" {
-                        TouchpadView { code, dir in vm.sendKey(code, dir: dir) }
+                        TouchpadView(sensitivity: touchSensitivity) { code, dir in
+                            vm.sendKey(code, dir: dir)
+                        }
                     } else {
                         DpadView { code, dir in vm.sendKey(code, dir: dir) }
                             .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -32,6 +35,7 @@ struct ContentView: View {
 
                 navGrid
                 volumeRow
+                mediaBar
 
                 if vm.justinStatus.active || forceJustin {
                     justinBar
@@ -45,10 +49,10 @@ struct ContentView: View {
             if let toast = vm.toastMessage {
                 Text(toast)
                     .font(.system(size: 12, weight: .semibold))
-                    .foregroundColor(.white)
+                    .foregroundStyle(.white)
                     .padding(.horizontal, 14)
                     .padding(.vertical, 8)
-                    .background(Capsule().fill(Color(white: 0.16)))
+                    .background(Capsule().fill(.ultraThinMaterial))
                     .padding(.bottom, 74)
             }
         }
@@ -59,18 +63,32 @@ struct ContentView: View {
 
     private var topBar: some View {
         HStack(spacing: 8) {
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 6) {
-                    ForEach(vm.devices) { d in
-                        Button {
-                            vm.selectDevice(d.id)
-                        } label: {
-                            Text(d.name + (d.paired ? "" : " (Chưa ghép)"))
-                                .font(.system(size: 13, weight: .semibold))
-                                .padding(.horizontal, 12)
-                                .padding(.vertical, 7)
-                                .background(Capsule().fill(d.id == vm.selectedId ? Color.white : surface))
-                                .foregroundColor(d.id == vm.selectedId ? .black : .gray)
+            if vm.devices.isEmpty {
+                Button {
+                    showPair = true
+                } label: {
+                    Label("Tìm & Ghép đôi TV ngay", systemImage: "tv.and.hifispeaker.fill")
+                        .font(.system(size: 13, weight: .semibold))
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 8)
+                        .background(Capsule().fill(Color.red.opacity(0.85)))
+                        .foregroundStyle(.white)
+                }
+                Spacer()
+            } else {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 6) {
+                        ForEach(vm.devices) { d in
+                            Button {
+                                vm.selectDevice(d.id)
+                            } label: {
+                                Text(d.name + (d.paired || d.protocolType != "android_tv" ? "" : " (Chưa ghép)"))
+                                    .font(.system(size: 13, weight: .semibold))
+                                    .padding(.horizontal, 12)
+                                    .padding(.vertical, 7)
+                                    .background(Capsule().fill(d.id == vm.selectedId ? Color.white : surface))
+                                    .foregroundStyle(d.id == vm.selectedId ? .black : .gray)
+                            }
                         }
                     }
                 }
@@ -88,7 +106,7 @@ struct ContentView: View {
                     .frame(width: 8, height: 8)
                 Text(statusText)
                     .font(.system(size: 12))
-                    .foregroundColor(.gray)
+                    .foregroundStyle(.gray)
                     .lineLimit(1)
             }
             Spacer()
@@ -119,13 +137,24 @@ struct ContentView: View {
         .font(.system(size: 12, weight: .semibold))
         .padding(.horizontal, 10)
         .padding(.vertical, 5)
-        .background(Capsule().fill(mode == tag ? Color(white: 0.16) : .clear))
-        .foregroundColor(mode == tag ? .white : .gray)
+        .background(Capsule().fill(mode == tag ? Color.white.opacity(0.16) : .clear))
+        .foregroundStyle(mode == tag ? .white : .gray)
     }
 
     private var navGrid: some View {
         HStack(spacing: 8) {
-            navButton("arrow.uturn.backward", "Quay lại") { vm.sendKey("BACK") }
+            Button {
+                vm.sendKey("BACK")
+            } label: {
+                navTile("arrow.uturn.backward", "Quay lại", tint: .white)
+            }
+            .simultaneousGesture(
+                LongPressGesture(minimumDuration: 0.55).onEnded { _ in
+                    Haptics.tap(strong: true)
+                    vm.sendKey("HOME")
+                }
+            )
+
             navButton("house", "Trang chủ") { vm.sendKey("HOME") }
             navButton("keyboard", "Bàn phím") { showKeyboard = true }
             navButton("power", "Nguồn", tint: Color(red: 0.97, green: 0.44, blue: 0.44)) { vm.sendKey("POWER") }
@@ -134,34 +163,71 @@ struct ContentView: View {
 
     private func navButton(_ icon: String, _ label: String, tint: Color = .white, action: @escaping () -> Void) -> some View {
         Button(action: action) {
-            VStack(spacing: 3) {
-                Image(systemName: icon).font(.system(size: 17, weight: .medium)).foregroundColor(tint)
-                Text(label).font(.system(size: 10)).foregroundColor(.gray)
-            }
-            .frame(maxWidth: .infinity)
-            .padding(.vertical, 9)
-            .background(RoundedRectangle(cornerRadius: 16, style: .continuous).fill(surface))
+            navTile(icon, label, tint: tint)
         }
+    }
+
+    private func navTile(_ icon: String, _ label: String, tint: Color) -> some View {
+        VStack(spacing: 3) {
+            Image(systemName: icon).font(.system(size: 17, weight: .medium)).foregroundStyle(tint)
+            Text(label).font(.system(size: 10)).foregroundStyle(.gray)
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.vertical, 9)
+        .background(
+            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                .fill(surface)
+                .overlay(RoundedRectangle(cornerRadius: 16).stroke(Color.white.opacity(0.08), lineWidth: 1))
+        )
     }
 
     private var volumeRow: some View {
         HStack {
             HStack(spacing: 0) {
-                Button("−") { vm.sendKey("VOLUME_DOWN") }.frame(width: 46, height: 38)
+                RepeatableKeyButton(onTick: { vm.sendKey("VOLUME_DOWN") }) {
+                    Text("−").font(.system(size: 18, weight: .semibold)).frame(width: 46, height: 38)
+                }
                 Divider().frame(height: 22)
                 Button { vm.sendKey("VOLUME_MUTE") } label: {
                     Image(systemName: "speaker.slash").font(.system(size: 14))
                 }.frame(width: 46, height: 38)
                 Divider().frame(height: 22)
-                Button("+") { vm.sendKey("VOLUME_UP") }.frame(width: 46, height: 38)
+                RepeatableKeyButton(onTick: { vm.sendKey("VOLUME_UP") }) {
+                    Text("+").font(.system(size: 18, weight: .semibold)).frame(width: 46, height: 38)
+                }
             }
-            .foregroundColor(.white)
-            .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(surface))
+            .foregroundStyle(.white)
+            .background(
+                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                    .fill(surface)
+                    .overlay(RoundedRectangle(cornerRadius: 14).stroke(Color.white.opacity(0.08), lineWidth: 1))
+            )
 
             Spacer()
-            Text(volumeLabel).font(.system(size: 12)).foregroundColor(.gray)
+            Text(volumeLabel).font(.system(size: 12)).foregroundStyle(.gray)
             Button("HDMI") { vm.sendKey("TV_INPUT") }.buttonStyle(MiniPillStyle(surface: surface))
             Button("Menu") { vm.sendKey("MENU") }.buttonStyle(MiniPillStyle(surface: surface))
+        }
+    }
+
+    private var mediaBar: some View {
+        HStack(spacing: 6) {
+            mediaBtn("backward.fill", "Tua lùi") { vm.sendKey("MEDIA_REWIND") }
+            mediaBtn("playpause.fill", "Phát / Dừng") { vm.sendKey("MEDIA_PLAY_PAUSE") }
+            mediaBtn("forward.fill", "Tua tới") { vm.sendKey("MEDIA_FAST_FORWARD") }
+        }
+    }
+
+    private func mediaBtn(_ icon: String, _ title: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack(spacing: 5) {
+                Image(systemName: icon).font(.system(size: 11))
+                Text(title).font(.system(size: 11, weight: .semibold))
+            }
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 7)
+            .background(RoundedRectangle(cornerRadius: 12).fill(surface))
+            .foregroundStyle(.white.opacity(0.85))
         }
     }
 
@@ -180,10 +246,10 @@ struct ContentView: View {
                     .font(.system(size: 10, weight: .heavy))
                     .padding(.horizontal, 6).padding(.vertical, 2)
                     .background(RoundedRectangle(cornerRadius: 5).fill(.red))
-                    .foregroundColor(.white)
+                    .foregroundStyle(.white)
                 Text(vm.justinStatus.title.isEmpty ? "Justin TV" : vm.justinStatus.title)
                     .font(.system(size: 12, weight: .semibold))
-                    .foregroundColor(.white)
+                    .foregroundStyle(.white)
                     .lineLimit(1)
                 Spacer()
             }
@@ -214,7 +280,7 @@ struct ContentView: View {
             .frame(maxWidth: .infinity)
             .padding(.vertical, 6)
             .background(RoundedRectangle(cornerRadius: 9).fill(red ? .red : (active ? .white : Color.white.opacity(0.08))))
-            .foregroundColor(active ? .black : .white)
+            .foregroundStyle(active ? .black : .white)
     }
 
     private var appDock: some View {
@@ -236,13 +302,13 @@ struct ContentView: View {
                     .fill(surface)
                     .overlay(RoundedRectangle(cornerRadius: 13).stroke(accent ? Color.red.opacity(0.5) : Color.white.opacity(0.08), lineWidth: 1))
             )
-            .foregroundColor(accent ? Color(red: 0.99, green: 0.65, blue: 0.65) : .white)
+            .foregroundStyle(accent ? Color(red: 0.99, green: 0.65, blue: 0.65) : .white)
     }
 
     private func iconCircle(_ name: String) -> some View {
         Image(systemName: name)
             .font(.system(size: 15, weight: .semibold))
-            .foregroundColor(.white)
+            .foregroundStyle(.white)
             .frame(width: 34, height: 34)
             .background(Circle().fill(surface))
     }
@@ -250,9 +316,23 @@ struct ContentView: View {
     private var prefsSheet: some View {
         NavigationView {
             Form {
-                Toggle("Rung Taptic Engine", isOn: $hapticOn)
-                    .onChange(of: hapticOn) { v in Haptics.enabled = v }
-                Toggle("Luôn hiện thanh Justin TV", isOn: $forceJustin)
+                Section("Cảm giác điều khiển") {
+                    Toggle("Rung Taptic Engine", isOn: $hapticOn)
+                        .onChange(of: hapticOn) { v in Haptics.enabled = v }
+                    Picker("Độ nhạy Touchpad", selection: $touchSensitivity) {
+                        Text("Chậm (Chính xác)").tag("slow")
+                        Text("Vừa (Mặc định)").tag("medium")
+                        Text("Nhanh (Lướt lẹ)").tag("fast")
+                    }
+                    Toggle("Luôn hiện thanh Justin TV", isOn: $forceJustin)
+                }
+                Section("Thông tin") {
+                    Text("Justin Remote v1.2.0 (Rust Core)")
+                        .foregroundStyle(.secondary)
+                    Text("Hỗ trợ: Android TV / Google TV, Samsung Tizen, LG webOS")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
             }
             .navigationTitle("Cài đặt Remote")
             .navigationBarTitleDisplayMode(.inline)
@@ -268,7 +348,7 @@ private struct MiniPillStyle: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
             .font(.system(size: 11, weight: .semibold))
-            .foregroundColor(.white)
+            .foregroundStyle(.white)
             .padding(.horizontal, 10)
             .padding(.vertical, 7)
             .background(RoundedRectangle(cornerRadius: 11).fill(surface))

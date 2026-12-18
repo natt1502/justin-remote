@@ -12,6 +12,8 @@ struct JustinRemoteApp: App {
                 .onChange(of: scenePhase) { phase in
                     if phase == .active {
                         vm.onBecomeActive()
+                    } else {
+                        vm.releaseAllHolds()
                     }
                 }
         }

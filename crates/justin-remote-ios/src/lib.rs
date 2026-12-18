@@ -32,10 +32,10 @@ pub unsafe extern "C" fn jr_start_ios_hub(data_dir: *const c_char) -> u16 {
     else {
         return 0;
     };
-    let Ok(ctx) = HubContext::init(Path::new(dir_str), 0, false) else {
-        return 0;
-    };
-    let Ok((port, _)) = rt.block_on(serve_on_loopback_ephemeral(Arc::new(ctx))) else {
+    let Ok((port, _)) = rt.block_on(async {
+        let ctx = HubContext::init(Path::new(dir_str), 0, false)?;
+        serve_on_loopback_ephemeral(Arc::new(ctx)).await
+    }) else {
         return 0;
     };
     let _ = HUB.set(IosHub { _rt: rt, port });

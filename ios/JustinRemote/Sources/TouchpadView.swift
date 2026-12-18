@@ -1,6 +1,7 @@
 import SwiftUI
 
 struct TouchpadView: View {
+    let sensitivity: String
     let onKey: (String, String) -> Void
 
     @State private var lastStepPos: CGPoint?
@@ -9,37 +10,50 @@ struct TouchpadView: View {
     @State private var ripplePos: CGPoint?
     @State private var holdWork: DispatchWorkItem?
 
+    private var threshold: CGFloat {
+        switch sensitivity {
+        case "slow": return 38
+        case "fast": return 18
+        default: return 26
+        }
+    }
+
     var body: some View {
         ZStack {
             RoundedRectangle(cornerRadius: 26, style: .continuous)
-                .fill(
-                    RadialGradient(
-                        colors: [Color(red: 0.11, green: 0.11, blue: 0.14), Color(red: 0.067, green: 0.067, blue: 0.082)],
-                        center: .center,
-                        startRadius: 10,
-                        endRadius: 260
-                    )
+                .fill(.ultraThinMaterial)
+                .overlay(
+                    RoundedRectangle(cornerRadius: 26, style: .continuous)
+                        .fill(
+                            RadialGradient(
+                                colors: [Color.white.opacity(0.05), Color.black.opacity(0.55)],
+                                center: .center,
+                                startRadius: 10,
+                                endRadius: 260
+                            )
+                        )
                 )
                 .overlay(
                     RoundedRectangle(cornerRadius: 26, style: .continuous)
-                        .stroke(Color.white.opacity(0.09), lineWidth: 1)
+                        .stroke(Color.white.opacity(0.12), lineWidth: 1)
                 )
 
             VStack(spacing: 4) {
                 Text("Vuốt để di chuyển · Chạm để OK")
                     .font(.system(size: 14, weight: .semibold))
-                    .foregroundColor(.white.opacity(0.68))
+                    .foregroundStyle(.white.opacity(0.74))
                 Text("Giữ nhẹ để nhấn giữ OK · Vuốt nhanh để cuộn")
                     .font(.system(size: 11))
-                    .foregroundColor(.white.opacity(0.36))
+                    .foregroundStyle(.white.opacity(0.38))
             }
             .padding(.horizontal, 18)
 
             if let rp = ripplePos {
                 Circle()
-                    .fill(Color.white.opacity(0.18))
+                    .fill(Color.white.opacity(0.2))
                     .frame(width: 64, height: 64)
                     .position(rp)
+                    .transition(.scale.combined(with: .opacity))
             }
         }
         .contentShape(Rectangle())
@@ -62,7 +76,6 @@ struct TouchpadView: View {
                     guard let prev = lastStepPos else { return }
                     let dx = val.location.x - prev.x
                     let dy = val.location.y - prev.y
-                    let threshold: CGFloat = 28
                     if abs(dx) >= threshold || abs(dy) >= threshold {
                         holdWork?.cancel()
                         didSwipe = true
@@ -80,9 +93,11 @@ struct TouchpadView: View {
                         isHoldingOk = false
                         onKey("DPAD_CENTER", "up")
                     } else if !didSwipe {
-                        ripplePos = val.location
+                        withAnimation(.easeOut(duration: 0.2)) { ripplePos = val.location }
                         onKey("DPAD_CENTER", "short")
-                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.22) { ripplePos = nil }
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.22) {
+                            withAnimation(.easeOut(duration: 0.15)) { ripplePos = nil }
+                        }
                     }
                     lastStepPos = nil
                     didSwipe = false
