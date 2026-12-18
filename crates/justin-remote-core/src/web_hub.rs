@@ -1,0 +1,471 @@
+use crate::cert::ClientIdentity;
+use crate::devices::{DeviceRecord, DeviceStore};
+use crate::discovery::{local_lan_ipv4, start_mdns_discovery};
+use crate::justin_companion;
+use crate::pairing::PairingManager;
+use crate::proto::{direction_from_str, keycode_from_name};
+use crate::remote::{RemoteCmd, RemoteManager};
+use crate::Result;
+use axum::extract::ws::{Message as WsMsg, WebSocket, WebSocketUpgrade};
+use axum::extract::{ConnectInfo, Path as AxumPath, State};
+use axum::http::{header, Request, StatusCode};
+use axum::middleware::{self, Next};
+use axum::response::{Html, IntoResponse, Response};
+use axum::routing::{delete, get, post};
+use axum::{Json, Router};
+use futures_util::{SinkExt, StreamExt};
+use qrcode::render::svg;
+use qrcode::QrCode;
+use serde::{Deserialize, Serialize};
+use std::net::{IpAddr, SocketAddr};
+use std::path::Path;
+use std::sync::Arc;
+use tokio::net::TcpListener;
+
+const INDEX_HTML: &str = include_str!("../web/index.html");
+const APP_CSS: &str = include_str!("../web/app.css");
+const APP_JS: &str = include_str!("../web/app.js");
+const MANIFEST_JSON: &str = include_str!("../web/manifest.webmanifest");
+const ICON_SVG: &str = include_str!("../web/icon.svg");
+
+#[derive(Clone)]
+pub struct HubContext {
+    pub store: DeviceStore,
+    pub pairing: PairingManager,
+    pub remote: RemoteManager,
+    pub port: u16,
+}
+
+impl HubContext {
+    pub fn init(data_dir: &Path, port: u16, seed_local_tv: bool) -> Result<Self> {
+        let identity = ClientIdentity::load_or_create(data_dir)?;
+        let store = DeviceStore::load_or_init(data_dir)?;
+        if seed_local_tv && store.get("local-tv").is_none() {
+            let _ = store.upsert(DeviceRecord {
+                id: "local-tv".into(),
+                name: "TV hiện tại".into(),
+                host: "127.0.0.1".into(),
+                remote_port: 6466,
+                pair_port: 6467,
+                companion_port: 8788,
+                paired: false,
+                last_seen_ms: 0,
+            });
+        }
+        start_mdns_discovery(store.clone());
+        let pairing = PairingManager::new(identity.clone(), store.clone());
+        let remote = RemoteManager::new(identity, store.clone());
+        Ok(Self {
+            store,
+            pairing,
+            remote,
+            port,
+        })
+    }
+
+    pub fn hub_url(&self) -> String {
+        match local_lan_ipv4() {
+            Some(ip) => format!("http://{ip}:{}", self.port),
+            None => format!("http://127.0.0.1:{}", self.port),
+        }
+    }
+}
+
+pub fn qr_matrix(url: &str) -> Vec<String> {
+    let Ok(code) = QrCode::new(url.as_bytes()) else {
+        return Vec::new();
+    };
+    let width = code.width();
+    let colors = code.to_colors();
+    let mut rows = Vec::with_capacity(width);
+    for y in 0..width {
+        let mut row = String::with_capacity(width);
+        for x in 0..width {
+            row.push(if colors[y * width + x] == qrcode::Color::Dark {
+                '1'
+            } else {
+                '0'
+            });
+        }
+        rows.push(row);
+    }
+    rows
+}
+
+pub fn is_private_lan_ip(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(v4) => v4.is_loopback() || v4.is_private() || v4.is_link_local(),
+        IpAddr::V6(v6) => {
+            if let Some(mapped) = v6.to_ipv4_mapped() {
+                return mapped.is_loopback() || mapped.is_private() || mapped.is_link_local();
+            }
+            v6.is_loopback()
+                || (v6.segments()[0] & 0xfe00) == 0xfc00
+                || (v6.segments()[0] & 0xffc0) == 0xfe80
+        }
+    }
+}
+
+async fn lan_guard(
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    req: Request<axum::body::Body>,
+    next: Next,
+) -> Response {
+    if !is_private_lan_ip(addr.ip()) {
+        return (StatusCode::FORBIDDEN, "LAN access only").into_response();
+    }
+    next.run(req).await
+}
+
+pub fn build_router(ctx: Arc<HubContext>) -> Router {
+    Router::new()
+        .route("/", get(|| async { Html(INDEX_HTML) }))
+        .route(
+            "/app.css",
+            get(|| async { ([(header::CONTENT_TYPE, "text/css; charset=utf-8")], APP_CSS) }),
+        )
+        .route(
+            "/app.js",
+            get(|| async {
+                (
+                    [(
+                        header::CONTENT_TYPE,
+                        "application/javascript; charset=utf-8",
+                    )],
+                    APP_JS,
+                )
+            }),
+        )
+        .route(
+            "/manifest.webmanifest",
+            get(|| async {
+                (
+                    [(
+                        header::CONTENT_TYPE,
+                        "application/manifest+json; charset=utf-8",
+                    )],
+                    MANIFEST_JSON,
+                )
+            }),
+        )
+        .route(
+            "/icon.svg",
+            get(|| async { ([(header::CONTENT_TYPE, "image/svg+xml")], ICON_SVG) }),
+        )
+        .route("/qr.svg", get(get_qr_svg))
+        .route("/api/devices", get(api_list_devices))
+        .route("/api/devices/add", post(api_add_device))
+        .route("/api/devices/scan", post(api_scan_devices))
+        .route("/api/devices/:id", delete(api_delete_device))
+        .route("/api/devices/:id/pair/start", post(api_pair_start))
+        .route("/api/devices/:id/pair/finish", post(api_pair_finish))
+        .route("/api/justin/:id/status", get(api_justin_status))
+        .route("/api/justin/:id/cmd", post(api_justin_cmd))
+        .route("/ws", get(ws_handler))
+        .layer(middleware::from_fn(lan_guard))
+        .with_state(ctx)
+}
+
+pub async fn serve(ctx: Arc<HubContext>) -> Result<()> {
+    let addr = SocketAddr::from(([0, 0, 0, 0], ctx.port));
+    let listener = TcpListener::bind(addr).await?;
+    serve_on_listener(listener, ctx).await
+}
+
+pub async fn serve_on_listener(listener: TcpListener, ctx: Arc<HubContext>) -> Result<()> {
+    let app = build_router(ctx);
+    axum::serve(
+        listener,
+        app.into_make_service_with_connect_info::<SocketAddr>(),
+    )
+    .await?;
+    Ok(())
+}
+
+async fn get_qr_svg(State(ctx): State<Arc<HubContext>>) -> impl IntoResponse {
+    let url = ctx.hub_url();
+    let svg_str = QrCode::new(url.as_bytes())
+        .map(|c| c.render::<svg::Color>().min_dimensions(240, 240).build())
+        .unwrap_or_default();
+    ([(header::CONTENT_TYPE, "image/svg+xml")], svg_str)
+}
+
+async fn api_list_devices(State(ctx): State<Arc<HubContext>>) -> Json<Vec<DeviceRecord>> {
+    Json(ctx.store.list())
+}
+
+#[derive(Deserialize)]
+struct AddDeviceBody {
+    name: String,
+    host: String,
+    remote_port: Option<u16>,
+    pair_port: Option<u16>,
+    companion_port: Option<u16>,
+}
+
+async fn api_add_device(
+    State(ctx): State<Arc<HubContext>>,
+    Json(body): Json<AddDeviceBody>,
+) -> impl IntoResponse {
+    let host = body.host.trim().to_string();
+    let name = if body.name.trim().is_empty() {
+        host.clone()
+    } else {
+        body.name.trim().to_string()
+    };
+    let id = format!("manual-{}", host.replace(['.', ':'], "-"));
+    match ctx.store.upsert(DeviceRecord {
+        id,
+        name,
+        host,
+        remote_port: body.remote_port.unwrap_or(6466),
+        pair_port: body.pair_port.unwrap_or(6467),
+        companion_port: body.companion_port.unwrap_or(8788),
+        paired: false,
+        last_seen_ms: 0,
+    }) {
+        Ok(rec) => (StatusCode::OK, Json(serde_json::json!(rec))).into_response(),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({"error": e.to_string()})),
+        )
+            .into_response(),
+    }
+}
+
+async fn api_scan_devices(State(ctx): State<Arc<HubContext>>) -> impl IntoResponse {
+    start_mdns_discovery(ctx.store.clone());
+    Json(serde_json::json!({"ok": true}))
+}
+
+async fn api_delete_device(
+    State(ctx): State<Arc<HubContext>>,
+    AxumPath(id): AxumPath<String>,
+) -> impl IntoResponse {
+    ctx.remote.disconnect(&id).await;
+    let removed = ctx.store.remove(&id).unwrap_or(false);
+    Json(serde_json::json!({"removed": removed}))
+}
+
+async fn api_pair_start(
+    State(ctx): State<Arc<HubContext>>,
+    AxumPath(id): AxumPath<String>,
+) -> impl IntoResponse {
+    match ctx.pairing.start_pairing(&id, "Justin Remote").await {
+        Ok(()) => (StatusCode::OK, Json(serde_json::json!({"ok": true}))).into_response(),
+        Err(e) => (
+            StatusCode::BAD_GATEWAY,
+            Json(serde_json::json!({"error": e.to_string()})),
+        )
+            .into_response(),
+    }
+}
+
+#[derive(Deserialize)]
+struct FinishPairBody {
+    pin: String,
+}
+
+async fn api_pair_finish(
+    State(ctx): State<Arc<HubContext>>,
+    AxumPath(id): AxumPath<String>,
+    Json(body): Json<FinishPairBody>,
+) -> impl IntoResponse {
+    match ctx.pairing.finish_pairing(&id, &body.pin).await {
+        Ok(()) => {
+            let _ = ctx.remote.ensure_connected(&id).await;
+            (StatusCode::OK, Json(serde_json::json!({"ok": true}))).into_response()
+        }
+        Err(e) => (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({"error": e.to_string()})),
+        )
+            .into_response(),
+    }
+}
+
+async fn api_justin_status(
+    State(ctx): State<Arc<HubContext>>,
+    AxumPath(id): AxumPath<String>,
+) -> impl IntoResponse {
+    let Some(dev) = ctx.store.get(&id) else {
+        return Json(serde_json::json!({"active": false}));
+    };
+    let status = justin_companion::fetch_status(&dev.host, dev.companion_port)
+        .await
+        .unwrap_or_default();
+    Json(serde_json::json!(status))
+}
+
+async fn api_justin_cmd(
+    State(ctx): State<Arc<HubContext>>,
+    AxumPath(id): AxumPath<String>,
+    Json(body): Json<serde_json::Value>,
+) -> impl IntoResponse {
+    let Some(dev) = ctx.store.get(&id) else {
+        return (
+            StatusCode::NOT_FOUND,
+            Json(serde_json::json!({"error": "Device not found"})),
+        )
+            .into_response();
+    };
+    match justin_companion::send_command(&dev.host, dev.companion_port, &body).await {
+        Ok(val) => (StatusCode::OK, Json(val)).into_response(),
+        Err(e) => (
+            StatusCode::BAD_GATEWAY,
+            Json(serde_json::json!({"error": e.to_string()})),
+        )
+            .into_response(),
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+enum ClientWsMsg {
+    SelectDevice {
+        #[serde(rename = "deviceId")]
+        device_id: String,
+    },
+    Key {
+        #[serde(rename = "deviceId")]
+        device_id: String,
+        code: String,
+        dir: Option<String>,
+    },
+    Text {
+        #[serde(rename = "deviceId")]
+        device_id: String,
+        value: String,
+        mode: Option<String>,
+    },
+    LaunchApp {
+        #[serde(rename = "deviceId")]
+        device_id: String,
+        link: String,
+    },
+    JustinCmd {
+        #[serde(rename = "deviceId")]
+        device_id: String,
+        action: String,
+        value: Option<i64>,
+    },
+}
+
+#[derive(Serialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+enum ServerWsMsg<'a> {
+    State {
+        state: &'a crate::remote::TvRemoteState,
+    },
+    JustinState {
+        status: justin_companion::JustinPlayerStatus,
+    },
+    Toast {
+        message: String,
+    },
+}
+
+async fn ws_handler(ws: WebSocketUpgrade, State(ctx): State<Arc<HubContext>>) -> impl IntoResponse {
+    ws.on_upgrade(|socket| handle_ws(socket, ctx))
+}
+
+async fn handle_ws(socket: WebSocket, ctx: Arc<HubContext>) {
+    let (mut sink, mut stream) = socket.split();
+    let mut events = ctx.remote.subscribe();
+    let mut selected_id = ctx
+        .store
+        .list()
+        .first()
+        .map(|d| d.id.clone())
+        .unwrap_or_default();
+
+    if !selected_id.is_empty() {
+        let st = ctx
+            .remote
+            .ensure_connected(&selected_id)
+            .await
+            .unwrap_or_default();
+        let _ = sink
+            .send(WsMsg::Text(
+                serde_json::to_string(&ServerWsMsg::State { state: &st }).unwrap_or_default(),
+            ))
+            .await;
+    }
+
+    let mut poll = tokio::time::interval(std::time::Duration::from_millis(1800));
+    loop {
+        tokio::select! {
+            _ = poll.tick() => {
+                if let Some(dev) = ctx.store.get(&selected_id) {
+                    if let Some(j) = justin_companion::fetch_status(&dev.host, dev.companion_port).await {
+                        let txt = serde_json::to_string(&ServerWsMsg::JustinState { status: j }).unwrap_or_default();
+                        if sink.send(WsMsg::Text(txt)).await.is_err() { break; }
+                    }
+                }
+            }
+            Ok(st) = events.recv() => {
+                let txt = serde_json::to_string(&ServerWsMsg::State { state: &st }).unwrap_or_default();
+                if sink.send(WsMsg::Text(txt)).await.is_err() { break; }
+            }
+            incoming = stream.next() => {
+                let Some(Ok(msg)) = incoming else { break; };
+                let WsMsg::Text(raw) = msg else { continue; };
+                let Ok(cmd) = serde_json::from_str::<ClientWsMsg>(&raw) else { continue; };
+                match cmd {
+                    ClientWsMsg::SelectDevice { device_id } => {
+                        selected_id = device_id.clone();
+                        let st = ctx.remote.ensure_connected(&device_id).await.unwrap_or_default();
+                        let txt = serde_json::to_string(&ServerWsMsg::State { state: &st }).unwrap_or_default();
+                        let _ = sink.send(WsMsg::Text(txt)).await;
+                    }
+                    ClientWsMsg::Key { device_id, code, dir } => {
+                        if let Some(kc) = keycode_from_name(&code) {
+                            let d = direction_from_str(dir.as_deref().unwrap_or("short"));
+                            let _ = ctx.remote.send_cmd(&device_id, RemoteCmd::Key { key_code: kc, direction: d }).await;
+                        }
+                    }
+                    ClientWsMsg::Text { device_id, value, mode } => {
+                        if mode.as_deref() == Some("justin_search") {
+                            if let Some(dev) = ctx.store.get(&device_id) {
+                                let payload = serde_json::json!({"action": "search", "query": value});
+                                if justin_companion::send_command(&dev.host, dev.companion_port, &payload).await.is_err() {
+                                    let _ = ctx.remote.send_cmd(&device_id, RemoteCmd::LaunchApp(format!("justintv://search?q={value}"))).await;
+                                }
+                            }
+                        } else {
+                            let _ = ctx.remote.send_cmd(&device_id, RemoteCmd::Text(value)).await;
+                        }
+                    }
+                    ClientWsMsg::LaunchApp { device_id, link } => {
+                        let _ = ctx.remote.send_cmd(&device_id, RemoteCmd::LaunchApp(link)).await;
+                    }
+                    ClientWsMsg::JustinCmd { device_id, action, value } => {
+                        if let Some(dev) = ctx.store.get(&device_id) {
+                            let payload = serde_json::json!({"action": action, "deltaMs": value});
+                            if justin_companion::send_command(&dev.host, dev.companion_port, &payload).await.is_err() {
+                                let toast = serde_json::to_string(&ServerWsMsg::Toast { message: "Justin TV chưa hỗ trợ hoặc chưa mở".into() }).unwrap_or_default();
+                                let _ = sink.send(WsMsg::Text(toast)).await;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_lan_guard_allows_private_and_blocks_public() {
+        assert!(is_private_lan_ip("127.0.0.1".parse().unwrap()));
+        assert!(is_private_lan_ip("192.168.1.22".parse().unwrap()));
+        assert!(is_private_lan_ip("10.0.0.5".parse().unwrap()));
+        assert!(is_private_lan_ip("172.16.5.4".parse().unwrap()));
+        assert!(!is_private_lan_ip("8.8.8.8".parse().unwrap()));
+        assert!(!is_private_lan_ip("1.1.1.1".parse().unwrap()));
+        assert!(!is_private_lan_ip("172.32.0.1".parse().unwrap()));
+    }
+}

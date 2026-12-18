@@ -1,0 +1,7 @@
+/target
+Cargo.lock
+*.pem
+*.key
+devices.json
+*.log
+bin/*.exe

@@ -1,0 +1,13 @@
+[package]
+name = "justin-remote-server"
+version.workspace = true
+edition.workspace = true
+
+[[bin]]
+name = "justin-remote"
+path = "src/main.rs"
+
+[dependencies]
+justin-remote-core = { path = "../justin-remote-core" }
+qrcode = "0.14"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "signal"] }

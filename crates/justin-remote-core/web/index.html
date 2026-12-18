@@ -1,0 +1,177 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="apple-mobile-web-app-title" content="Justin Remote">
+  <meta name="theme-color" content="#09090B">
+  <title>Justin Remote</title>
+  <link rel="manifest" href="/manifest.webmanifest">
+  <link rel="apple-touch-icon" href="/icon.svg">
+  <link rel="icon" type="image/svg+xml" href="/icon.svg">
+  <link rel="stylesheet" href="/app.css">
+</head>
+<body>
+  <div class="app">
+    <header class="topbar">
+      <div class="device-strip" id="deviceStrip"></div>
+      <div class="top-actions">
+        <button class="icon-pill" id="btnAddPair" title="Thêm / Ghép đôi TV">+</button>
+        <button class="icon-pill" id="btnPrefs" title="Cài đặt rung & âm">⚙</button>
+      </div>
+    </header>
+
+    <section class="status-row">
+      <div class="status-badge">
+        <span class="dot" id="statusDot"></span>
+        <span id="statusText">Đang kết nối...</span>
+      </div>
+      <div class="mode-switch" role="tablist">
+        <button class="seg active" id="segTouch" data-mode="touch">Touchpad</button>
+        <button class="seg" id="segDpad" data-mode="dpad">Phím bấm</button>
+      </div>
+    </section>
+
+    <main class="pad-stage">
+      <div class="touchpad" id="touchpad" aria-label="Bàn di chuột điều khiển TV">
+        <div class="touch-hint">
+          <div class="hint-title">Vuốt để di chuyển · Chạm để OK</div>
+          <div class="hint-sub">Giữ nhẹ để nhấn giữ OK · Vuốt nhanh để cuộn</div>
+        </div>
+        <div class="ripple" id="touchRipple"></div>
+      </div>
+
+      <div class="dpad hidden" id="dpad">
+        <button class="dpad-btn up" data-hold="DPAD_UP" aria-label="Lên">▲</button>
+        <button class="dpad-btn left" data-hold="DPAD_LEFT" aria-label="Trái">◀</button>
+        <button class="dpad-ok" data-hold="DPAD_CENTER" aria-label="OK">OK</button>
+        <button class="dpad-btn right" data-hold="DPAD_RIGHT" aria-label="Phải">▶</button>
+        <button class="dpad-btn down" data-hold="DPAD_DOWN" aria-label="Xuống">▼</button>
+      </div>
+    </main>
+
+    <section class="nav-grid">
+      <button class="ctrl-btn" data-key="BACK">↩ <span>Quay lại</span></button>
+      <button class="ctrl-btn" data-key="HOME">⌂ <span>Trang chủ</span></button>
+      <button class="ctrl-btn" id="btnKeyboard">⌨ <span>Bàn phím</span></button>
+      <button class="ctrl-btn power" data-key="POWER">⏻ <span>Nguồn</span></button>
+    </section>
+
+    <section class="vol-row">
+      <div class="vol-group">
+        <button class="vol-btn" data-hold="VOLUME_DOWN">−</button>
+        <button class="vol-btn mute" data-key="VOLUME_MUTE" id="btnMute">🔇</button>
+        <button class="vol-btn" data-hold="VOLUME_UP">+</button>
+      </div>
+      <div class="vol-meta">
+        <span id="volText">Âm lượng</span>
+        <button class="mini-btn" data-key="TV_INPUT">HDMI</button>
+        <button class="mini-btn" data-key="MENU">Menu</button>
+      </div>
+    </section>
+
+    <section class="justin-bar hidden" id="justinBar">
+      <div class="justin-head">
+        <span class="justin-tag">JUSTIN TV</span>
+        <span class="justin-title" id="justinTitle">Đang phát...</span>
+        <span class="justin-time" id="justinTime"></span>
+      </div>
+      <div class="justin-actions">
+        <button class="j-btn" data-justin="seek_delta" data-val="-30000">−30s</button>
+        <button class="j-btn" data-justin="seek_delta" data-val="-10000">−10s</button>
+        <button class="j-btn play" data-justin="play_pause" id="btnJustinPlay">⏯</button>
+        <button class="j-btn" data-justin="seek_delta" data-val="10000">+10s</button>
+        <button class="j-btn" data-justin="seek_delta" data-val="30000">+30s</button>
+      </div>
+      <div class="justin-sub-row">
+        <button class="j-chip" data-justin="cycle_subtitle" id="btnJustinSub">💬 Phụ đề</button>
+        <button class="j-chip" data-justin="toggle_ai_sub" id="btnJustinAiSub">✨ Dịch AI</button>
+        <button class="j-chip" data-justin="toggle_dub" id="btnJustinDub">🎙 Thuyết minh</button>
+      </div>
+    </section>
+
+    <section class="app-dock">
+      <button class="app-btn justin" data-launch="justintv://home">Justin TV</button>
+      <button class="app-btn" data-launch="https://www.youtube.com">YouTube</button>
+      <button class="app-btn" data-launch="https://www.netflix.com">Netflix</button>
+      <button class="app-btn" data-launch="https://fptplay.vn">FPT Play</button>
+    </section>
+  </div>
+
+  <!-- Hidden iOS 17.4+ Taptic Engine trigger -->
+  <label class="taptic-trap" aria-hidden="true">
+    <input type="checkbox" switch id="tapticSwitch">
+  </label>
+
+  <!-- Keyboard Drawer -->
+  <div class="modal hidden" id="kbModal">
+    <div class="sheet">
+      <div class="sheet-head">
+        <span>Gõ tiếng Việt lên TV</span>
+        <button class="close-btn" id="closeKb">✕</button>
+      </div>
+      <input type="text" id="kbInput" class="kb-input" placeholder="Nhập tên phim hoặc chữ..." autocomplete="off" autocorrect="off">
+      <div class="kb-actions">
+        <button class="kb-btn ghost" data-key="DEL">⌫ Xóa</button>
+        <button class="kb-btn" id="btnSendIme">Gửi lên ô TV</button>
+        <button class="kb-btn primary" id="btnSearchJustin">Tìm Justin TV</button>
+        <button class="kb-btn ghost" data-key="ENTER">↵ Enter</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Pair / Device Modal -->
+  <div class="modal hidden" id="pairModal">
+    <div class="sheet">
+      <div class="sheet-head">
+        <span>Thiết bị TV trong nhà</span>
+        <button class="close-btn" id="closePair">✕</button>
+      </div>
+      <div class="pair-list" id="pairList"></div>
+      <div class="pin-box hidden" id="pinBox">
+        <div class="pin-label" id="pinLabel">Nhập mã 6 ký tự đang hiện trên màn hình TV:</div>
+        <div class="pin-row">
+          <input type="text" id="pinInput" maxlength="6" autocapitalize="characters" placeholder="VD: A1B2C3">
+          <button class="kb-btn primary" id="btnFinishPin">Ghép đôi</button>
+        </div>
+      </div>
+      <form class="add-form" id="addTvForm">
+        <input type="text" id="addName" placeholder="Tên TV (VD: TV TCL)" required>
+        <input type="text" id="addHost" placeholder="IP (VD: 192.168.1.27)" required>
+        <button type="submit" class="kb-btn">Thêm</button>
+      </form>
+      <div class="pair-foot">
+        <button class="kb-btn ghost" id="btnRescan">Quét lại Wi-Fi</button>
+        <a class="kb-btn ghost" href="/qr.svg" target="_blank">Mã QR cài iPhone</a>
+      </div>
+    </div>
+  </div>
+
+  <!-- Preferences Popover -->
+  <div class="modal hidden" id="prefsModal">
+    <div class="sheet">
+      <div class="sheet-head">
+        <span>Cảm giác bấm</span>
+        <button class="close-btn" id="closePrefs">✕</button>
+      </div>
+      <label class="pref-row">
+        <span>Rung Taptic (iOS 17.4+)</span>
+        <input type="checkbox" id="prefHaptic" checked>
+      </label>
+      <label class="pref-row">
+        <span>Âm click nhẹ</span>
+        <input type="checkbox" id="prefSound">
+      </label>
+      <label class="pref-row">
+        <span>Hiện thanh điều khiển Justin TV</span>
+        <input type="checkbox" id="prefJustinForce">
+      </label>
+    </div>
+  </div>
+
+  <div class="toast hidden" id="toast"></div>
+  <script src="/app.js"></script>
+</body>
+</html>

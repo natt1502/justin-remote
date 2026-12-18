@@ -1,0 +1,16 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/justin-remote-core",
+    "crates/justin-remote-server",
+]
+
+[workspace.package]
+version = "1.0.0"
+edition = "2021"
+
+[profile.release]
+lto = true
+codegen-units = 1
+strip = true
+opt-level = "z"
