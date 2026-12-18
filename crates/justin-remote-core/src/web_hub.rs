@@ -125,7 +125,7 @@ pub fn build_router(ctx: Arc<HubContext>) -> Router {
                 (
                     [
                         (header::CACHE_CONTROL, "no-cache"),
-                        (header::ETAG, "\"jr-v102\""),
+                        (header::ETAG, "\"jr-v103\""),
                     ],
                     Html(INDEX_HTML),
                 )
@@ -138,7 +138,7 @@ pub fn build_router(ctx: Arc<HubContext>) -> Router {
                     [
                         (header::CONTENT_TYPE, "text/css; charset=utf-8"),
                         (header::CACHE_CONTROL, "no-cache"),
-                        (header::ETAG, "\"jr-v102\""),
+                        (header::ETAG, "\"jr-v103\""),
                     ],
                     APP_CSS,
                 )
@@ -154,7 +154,7 @@ pub fn build_router(ctx: Arc<HubContext>) -> Router {
                             "application/javascript; charset=utf-8",
                         ),
                         (header::CACHE_CONTROL, "no-cache"),
-                        (header::ETAG, "\"jr-v102\""),
+                        (header::ETAG, "\"jr-v103\""),
                     ],
                     APP_JS,
                 )
@@ -500,12 +500,7 @@ async fn handle_ws(socket: WebSocket, ctx: Arc<HubContext>) {
                         }
                     }
                     ClientWsMsg::LaunchApp { device_id, link } => {
-                        let normalized = if link.contains("://") {
-                            link
-                        } else {
-                            format!("market://launch?id={link}")
-                        };
-                        let _ = ctx.remote.send_cmd(&device_id, RemoteCmd::LaunchApp(normalized)).await;
+                        launch_with_smart_youtube(ctx.remote.clone(), device_id, link).await;
                     }
                     ClientWsMsg::JustinCmd { device_id, action, value } => {
                         if let Some(dev) = ctx.store.get(&device_id) {
@@ -522,9 +517,64 @@ async fn handle_ws(socket: WebSocket, ctx: Arc<HubContext>) {
     }
 }
 
+pub fn smart_youtube_candidates() -> [&'static str; 3] {
+    [
+        "market://launch?id=io.gh.reisxd.tizentube.cobalt",
+        "market://launch?id=com.google.android.youtube.tv",
+        "market://launch?id=org.smarttube.stable",
+    ]
+}
+
+async fn launch_with_smart_youtube(remote: RemoteManager, device_id: String, link: String) {
+    let normalized = if link.contains("://") || link.contains(':') {
+        link
+    } else {
+        format!("market://launch?id={link}")
+    };
+    if normalized != "market://launch?id=com.google.android.youtube.tv"
+        && normalized != "youtube:auto"
+    {
+        let _ = remote
+            .send_cmd(&device_id, RemoteCmd::LaunchApp(normalized))
+            .await;
+        return;
+    }
+
+    tokio::spawn(async move {
+        let initial_app = remote.get_state(&device_id).await.current_app;
+        for candidate in smart_youtube_candidates() {
+            let _ = remote
+                .send_cmd(&device_id, RemoteCmd::LaunchApp(candidate.into()))
+                .await;
+            tokio::time::sleep(std::time::Duration::from_millis(650)).await;
+            let cur = remote.get_state(&device_id).await.current_app;
+            let changed = cur.as_deref().is_some_and(|app| {
+                let low = app.to_ascii_lowercase();
+                (low.contains("tizentube") || low.contains("youtube") || low.contains("smarttube"))
+                    && cur != initial_app
+            });
+            if changed {
+                break;
+            }
+        }
+    });
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn test_smart_youtube_candidates_order() {
+        assert_eq!(
+            smart_youtube_candidates(),
+            [
+                "market://launch?id=io.gh.reisxd.tizentube.cobalt",
+                "market://launch?id=com.google.android.youtube.tv",
+                "market://launch?id=org.smarttube.stable",
+            ]
+        );
+    }
 
     #[test]
     fn test_lan_guard_allows_private_and_blocks_public() {
