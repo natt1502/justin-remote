@@ -82,6 +82,9 @@ input {
   gap: 6px;
 }
 .icon-pill {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   width: 34px;
   height: 34px;
   border-radius: 999px;
@@ -91,6 +94,7 @@ input {
   font-size: 16px;
   cursor: pointer;
 }
+.ctrl-btn svg, .vol-btn svg, .icon-pill svg { display: block; }
 
 .status-row {
   display: flex;
@@ -259,6 +263,9 @@ input {
   overflow: hidden;
 }
 .vol-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   width: 48px;
   height: 38px;
   border: 0;

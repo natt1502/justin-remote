@@ -10,7 +10,9 @@ use justin_remote_core::proto::remote::{
     RemoteConfigure, RemoteDeviceInfo, RemoteMessage, RemotePingRequest, RemoteSetActive,
     RemoteSetVolumeLevel, RemoteStart,
 };
-use justin_remote_core::proto::{encode_frame, FrameDecoder, ENCODING_HEX, STATUS_OK};
+use justin_remote_core::proto::{
+    encode_frame, FrameDecoder, ENCODING_HEX, FEATURE_MASK_ALL, STATUS_OK,
+};
 use justin_remote_core::web_hub::{serve_on_listener, HubContext};
 use prost::Message;
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
@@ -330,7 +332,8 @@ async fn test_mock_android_tv_v2_pairing_remote_ime_and_ws_e2e() {
     .await
     .unwrap();
     ws.send(WsClientMsg::Text(
-        r#"{"type":"launch_app","deviceId":"mock-tv","link":"justintv://home"}"#.into(),
+        r#"{"type":"launch_app","deviceId":"mock-tv","link":"market://launch?id=vn.justindo.tv"}"#
+            .into(),
     ))
     .await
     .unwrap();
@@ -372,7 +375,7 @@ async fn test_mock_android_tv_v2_pairing_remote_ime_and_ws_e2e() {
             }
         }
         if let Some(app) = m.remote_app_link_launch_request {
-            if app.app_link == "justintv://home" {
+            if app.app_link == "market://launch?id=vn.justindo.tv" {
                 saw_launch = true;
             }
         }
@@ -380,6 +383,8 @@ async fn test_mock_android_tv_v2_pairing_remote_ime_and_ws_e2e() {
             break;
         }
     }
+
+    assert_eq!(FEATURE_MASK_ALL, 615);
 
     assert!(saw_pong, "Missing RemotePingResponse");
     assert!(

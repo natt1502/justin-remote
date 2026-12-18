@@ -119,19 +119,33 @@ async fn lan_guard(
 
 pub fn build_router(ctx: Arc<HubContext>) -> Router {
     Router::new()
-        .route("/", get(|| async { Html(INDEX_HTML) }))
+        .route(
+            "/",
+            get(|| async { ([(header::CACHE_CONTROL, "no-store")], Html(INDEX_HTML)) }),
+        )
         .route(
             "/app.css",
-            get(|| async { ([(header::CONTENT_TYPE, "text/css; charset=utf-8")], APP_CSS) }),
+            get(|| async {
+                (
+                    [
+                        (header::CONTENT_TYPE, "text/css; charset=utf-8"),
+                        (header::CACHE_CONTROL, "no-store"),
+                    ],
+                    APP_CSS,
+                )
+            }),
         )
         .route(
             "/app.js",
             get(|| async {
                 (
-                    [(
-                        header::CONTENT_TYPE,
-                        "application/javascript; charset=utf-8",
-                    )],
+                    [
+                        (
+                            header::CONTENT_TYPE,
+                            "application/javascript; charset=utf-8",
+                        ),
+                        (header::CACHE_CONTROL, "no-store"),
+                    ],
                     APP_JS,
                 )
             }),
@@ -437,7 +451,12 @@ async fn handle_ws(socket: WebSocket, ctx: Arc<HubContext>) {
                         }
                     }
                     ClientWsMsg::LaunchApp { device_id, link } => {
-                        let _ = ctx.remote.send_cmd(&device_id, RemoteCmd::LaunchApp(link)).await;
+                        let normalized = if link.contains("://") {
+                            link
+                        } else {
+                            format!("market://launch?id={link}")
+                        };
+                        let _ = ctx.remote.send_cmd(&device_id, RemoteCmd::LaunchApp(normalized)).await;
                     }
                     ClientWsMsg::JustinCmd { device_id, action, value } => {
                         if let Some(dev) = ctx.store.get(&device_id) {

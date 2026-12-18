@@ -6,7 +6,7 @@ pub const PAIRING_PROTOCOL_VERSION: u32 = 2;
 pub const STATUS_OK: i32 = 200;
 pub const ROLE_INPUT: i32 = 1;
 pub const ENCODING_HEX: i32 = 3;
-pub const FEATURE_MASK_ALL: i32 = 622; // PING(1) | KEY(2) | POWER(4) | VOLUME(8) | APP_LINK(512) | IME(96-ish) = 622
+pub const FEATURE_MASK_ALL: i32 = 615; // PING(1) | KEY(2) | IME(4) | POWER(32) | VOLUME(64) | APP_LINK(512)
 
 pub mod polo {
     use prost::Message;
