@@ -90,6 +90,8 @@ final class RemoteViewModel: ObservableObject {
 
     func onBecomeActive() {
         scanner?.start()
+        wsTask?.cancel(with: .goingAway, reason: nil)
+        wsTask = nil
         connectWebSocket()
         Task {
             await triggerSsdpScan()
@@ -108,6 +110,10 @@ final class RemoteViewModel: ObservableObject {
 
     func selectDevice(_ id: String) {
         releaseAllHolds()
+        if id != selectedId {
+            remoteState = TvRemoteState(deviceId: id, connecting: true)
+            justinStatus = JustinPlayerStatus()
+        }
         selectedId = id
         UserDefaults.standard.set(id, forKey: "jr_ios_device")
         sendWs(["type": "select_device", "deviceId": id])
@@ -305,6 +311,7 @@ final class RemoteViewModel: ObservableObject {
                 case .success:
                     self.receiveLoop(task)
                 case .failure:
+                    guard self.wsTask === task else { return }
                     self.wsTask = nil
                     try? await Task.sleep(nanoseconds: 400_000_000)
                     self.connectWebSocket()

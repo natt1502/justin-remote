@@ -113,7 +113,15 @@
     devices.forEach((d) => {
       const row = document.createElement("div");
       row.className = "pair-item";
-      row.innerHTML = `<div><strong>${d.name}</strong><div class="pin-label">${d.host} · ${d.paired ? "Đã ghép đôi" : "Chưa ghép"}</div></div>`;
+      const info = document.createElement("div");
+      const title = document.createElement("strong");
+      title.textContent = d.name;
+      const meta = document.createElement("div");
+      meta.className = "pin-label";
+      meta.textContent = `${d.host} · ${d.paired ? "Đã ghép đôi" : "Chưa ghép"}`;
+      info.appendChild(title);
+      info.appendChild(meta);
+      row.appendChild(info);
       const btn = document.createElement("button");
       btn.className = "kb-btn " + (d.paired ? "ghost" : "primary");
       btn.textContent = d.paired ? "Ghép lại" : "Ghép đôi";

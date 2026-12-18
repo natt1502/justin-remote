@@ -9,6 +9,7 @@ struct ContentView: View {
     @State private var showKeyboard = false
     @State private var showPair = false
     @State private var showPrefs = false
+    @State private var suppressBackTap = false
 
     private let surface = Color.white.opacity(0.08)
     private let bg = Color(red: 0.035, green: 0.035, blue: 0.043)
@@ -144,12 +145,17 @@ struct ContentView: View {
     private var navGrid: some View {
         HStack(spacing: 8) {
             Button {
+                if suppressBackTap {
+                    suppressBackTap = false
+                    return
+                }
                 vm.sendKey("BACK")
             } label: {
                 navTile("arrow.uturn.backward", "Quay lại", tint: .white)
             }
             .simultaneousGesture(
                 LongPressGesture(minimumDuration: 0.55).onEnded { _ in
+                    suppressBackTap = true
                     Haptics.tap(strong: true)
                     vm.sendKey("HOME")
                 }
@@ -327,7 +333,7 @@ struct ContentView: View {
                     Toggle("Luôn hiện thanh Justin TV", isOn: $forceJustin)
                 }
                 Section("Thông tin") {
-                    Text("Justin Remote v1.2.0 (Rust Core)")
+                    Text("Justin Remote v1.2.1 (Rust Core)")
                         .foregroundStyle(.secondary)
                     Text("Hỗ trợ: Android TV / Google TV, Samsung Tizen, LG webOS")
                         .font(.caption)

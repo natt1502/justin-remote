@@ -63,9 +63,6 @@ private struct HoldKeyButton: View {
                         onKey(code, "down")
                     }
                 }
-                .onEnded { _ in
-                    onKey(code, "up")
-                }
         )
         .onChange(of: pressing) { isNowPressing in
             if !isNowPressing {

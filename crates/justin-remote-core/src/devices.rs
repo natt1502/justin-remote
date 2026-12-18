@@ -126,7 +126,7 @@ impl DeviceStore {
         Ok(())
     }
 
-    /// Returns true if an existing device changed its IP host (triggering reconnect).
+    /// Returns `Some(matched_id)` if an existing device changed its IP host (triggering reconnect).
     pub fn upsert_discovered_with_proto(
         &self,
         id: &str,
@@ -134,15 +134,15 @@ impl DeviceStore {
         host: &str,
         remote_port: u16,
         protocol: TvProtocol,
-    ) -> Result<bool> {
-        let mut host_changed = false;
+    ) -> Result<Option<String>> {
+        let mut changed_id = None;
         if let Ok(mut guard) = self.devices.write() {
             if let Some(existing) = guard.iter_mut().find(|d| {
                 d.protocol == protocol
                     && (d.id == id || d.host == host || (!name.is_empty() && d.name == name))
             }) {
                 if existing.host != host {
-                    host_changed = true;
+                    changed_id = Some(existing.id.clone());
                 }
                 existing.host = host.to_string();
                 if !name.is_empty()
@@ -175,7 +175,7 @@ impl DeviceStore {
             }
             self.persist_locked(&guard)?;
         }
-        Ok(host_changed)
+        Ok(changed_id)
     }
 
     pub fn rename(&self, id: &str, new_name: &str) -> Result<Option<DeviceRecord>> {

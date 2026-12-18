@@ -252,11 +252,13 @@ async fn api_add_device(
     Json(body): Json<AddDeviceBody>,
 ) -> impl IntoResponse {
     let host = body.host.trim().to_string();
-    let name = if body.name.trim().is_empty() {
+    let raw_name = body.name.trim();
+    let name = if raw_name.is_empty() {
         host.clone()
     } else {
-        body.name.trim().to_string()
+        raw_name.to_string()
     };
+    let custom_name = !raw_name.is_empty() && raw_name != host;
     let protocol = body.protocol.unwrap_or(TvProtocol::AndroidTv);
     let default_port = match protocol {
         TvProtocol::AndroidTv => 6466,
@@ -275,7 +277,7 @@ async fn api_add_device(
         paired: false,
         auth_token: None,
         last_seen_ms: 0,
-        custom_name: !body.name.trim().is_empty(),
+        custom_name,
     }) {
         Ok(rec) => {
             if protocol != TvProtocol::AndroidTv {
@@ -317,9 +319,9 @@ async fn api_discovered_device(
         body.remote_port.unwrap_or(default_port),
         protocol,
     ) {
-        Ok(host_changed) => {
-            if host_changed {
-                ctx.remote.reconnect_device(&body.id).await;
+        Ok(changed_id) => {
+            if let Some(matched_id) = changed_id {
+                ctx.remote.reconnect_device(&matched_id).await;
             }
             (StatusCode::OK, Json(serde_json::json!({"ok": true}))).into_response()
         }
@@ -540,19 +542,33 @@ async fn handle_ws(socket: WebSocket, ctx: Arc<HubContext>) {
     }
 
     let mut poll = tokio::time::interval(std::time::Duration::from_millis(1800));
+    let mut last_justin_active = false;
     loop {
         tokio::select! {
             _ = poll.tick() => {
                 if let Some(dev) = ctx.store.get(&selected_id) {
                     if let Some(j) = justin_companion::fetch_status(&dev.host, dev.companion_port).await {
+                        last_justin_active = j.active;
                         let txt = serde_json::to_string(&ServerWsMsg::JustinState { status: j }).unwrap_or_default();
+                        if sink.send(WsMsg::Text(txt)).await.is_err() { break; }
+                    } else if last_justin_active {
+                        last_justin_active = false;
+                        let txt = serde_json::to_string(&ServerWsMsg::JustinState {
+                            status: justin_companion::JustinPlayerStatus::default(),
+                        }).unwrap_or_default();
                         if sink.send(WsMsg::Text(txt)).await.is_err() { break; }
                     }
                 }
             }
-            Ok(st) = events.recv() => {
-                let txt = serde_json::to_string(&ServerWsMsg::State { state: &st }).unwrap_or_default();
-                if sink.send(WsMsg::Text(txt)).await.is_err() { break; }
+            ev = events.recv() => {
+                match ev {
+                    Ok(st) => {
+                        let txt = serde_json::to_string(&ServerWsMsg::State { state: &st }).unwrap_or_default();
+                        if sink.send(WsMsg::Text(txt)).await.is_err() { break; }
+                    }
+                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
+                    Err(_) => break,
+                }
             }
             incoming = stream.next() => {
                 let Some(Ok(msg)) = incoming else { break; };
@@ -561,6 +577,11 @@ async fn handle_ws(socket: WebSocket, ctx: Arc<HubContext>) {
                 match cmd {
                     ClientWsMsg::SelectDevice { device_id } => {
                         selected_id = device_id.clone();
+                        last_justin_active = false;
+                        let reset_justin = serde_json::to_string(&ServerWsMsg::JustinState {
+                            status: justin_companion::JustinPlayerStatus::default(),
+                        }).unwrap_or_default();
+                        let _ = sink.send(WsMsg::Text(reset_justin)).await;
                         let st = ctx.remote.ensure_connected(&device_id).await.unwrap_or_default();
                         let txt = serde_json::to_string(&ServerWsMsg::State { state: &st }).unwrap_or_default();
                         let _ = sink.send(WsMsg::Text(txt)).await;
@@ -576,7 +597,8 @@ async fn handle_ws(socket: WebSocket, ctx: Arc<HubContext>) {
                             if let Some(dev) = ctx.store.get(&device_id) {
                                 let payload = serde_json::json!({"action": "search", "query": value});
                                 if justin_companion::send_command(&dev.host, dev.companion_port, &payload).await.is_err() {
-                                    let _ = ctx.remote.send_cmd(&device_id, RemoteCmd::LaunchApp(format!("justintv://search?q={value}"))).await;
+                                    let encoded = percent_encode_query(&value);
+                                    let _ = ctx.remote.send_cmd(&device_id, RemoteCmd::LaunchApp(format!("justintv://search?q={encoded}"))).await;
                                 }
                             }
                         } else {
@@ -610,12 +632,31 @@ async fn handle_ws(socket: WebSocket, ctx: Arc<HubContext>) {
     }
 }
 
+pub fn percent_encode_query(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    for b in raw.as_bytes() {
+        match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                out.push(*b as char);
+            }
+            b' ' => out.push_str("%20"),
+            _ => out.push_str(&format!("%{:02X}", b)),
+        }
+    }
+    out
+}
+
 pub fn smart_youtube_candidates() -> [&'static str; 3] {
     [
         "market://launch?id=io.gh.reisxd.tizentube.cobalt",
         "market://launch?id=com.google.android.youtube.tv",
         "market://launch?id=org.smarttube.stable",
     ]
+}
+
+fn is_youtube_pkg(app: &str) -> bool {
+    let low = app.to_ascii_lowercase();
+    low.contains("tizentube") || low.contains("youtube") || low.contains("smarttube")
 }
 
 async fn launch_smart_app(ctx: &Arc<HubContext>, device_id: String, link: String) {
@@ -643,20 +684,16 @@ async fn launch_smart_app(ctx: &Arc<HubContext>, device_id: String, link: String
     {
         tokio::spawn(async move {
             let initial_app = remote.get_state(&device_id).await.current_app;
+            if initial_app.as_deref().is_some_and(is_youtube_pkg) {
+                return;
+            }
             for candidate in smart_youtube_candidates() {
                 let _ = remote
                     .send_cmd(&device_id, RemoteCmd::LaunchApp(candidate.into()))
                     .await;
                 tokio::time::sleep(std::time::Duration::from_millis(650)).await;
                 let cur = remote.get_state(&device_id).await.current_app;
-                let changed = cur.as_deref().is_some_and(|app| {
-                    let low = app.to_ascii_lowercase();
-                    (low.contains("tizentube")
-                        || low.contains("youtube")
-                        || low.contains("smarttube"))
-                        && cur != initial_app
-                });
-                if changed {
+                if cur.as_deref().is_some_and(is_youtube_pkg) {
                     break;
                 }
             }
@@ -665,6 +702,13 @@ async fn launch_smart_app(ctx: &Arc<HubContext>, device_id: String, link: String
     }
     if normalized == "https://fptplay.vn" {
         tokio::spawn(async move {
+            let initial_app = remote.get_state(&device_id).await.current_app;
+            if initial_app
+                .as_deref()
+                .is_some_and(|a| a.contains("fplay") || a.contains("fptplay"))
+            {
+                return;
+            }
             for candidate in [
                 "market://launch?id=com.fplay.activity",
                 "market://launch?id=com.fptplay.activity",
@@ -673,7 +717,14 @@ async fn launch_smart_app(ctx: &Arc<HubContext>, device_id: String, link: String
                 let _ = remote
                     .send_cmd(&device_id, RemoteCmd::LaunchApp(candidate.into()))
                     .await;
-                tokio::time::sleep(std::time::Duration::from_millis(450)).await;
+                tokio::time::sleep(std::time::Duration::from_millis(650)).await;
+                let cur = remote.get_state(&device_id).await.current_app;
+                if cur
+                    .as_deref()
+                    .is_some_and(|a| a.contains("fplay") || a.contains("fptplay"))
+                {
+                    break;
+                }
             }
         });
         return;
@@ -708,5 +759,13 @@ mod tests {
         assert!(!is_private_lan_ip("8.8.8.8".parse().unwrap()));
         assert!(!is_private_lan_ip("1.1.1.1".parse().unwrap()));
         assert!(!is_private_lan_ip("172.32.0.1".parse().unwrap()));
+    }
+
+    #[test]
+    fn test_percent_encode_query_vietnamese() {
+        assert_eq!(
+            percent_encode_query("Mùa Hè & Đêm 2026"),
+            "M%C3%B9a%20H%C3%A8%20%26%20%C4%90%C3%AAm%202026"
+        );
     }
 }

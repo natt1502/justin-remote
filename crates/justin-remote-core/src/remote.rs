@@ -195,6 +195,11 @@ async fn run_remote_loop(
                 if should_stop {
                     break;
                 }
+                update_state(&state, &events, |s| {
+                    s.connected = false;
+                    s.connecting = false;
+                })
+                .await;
                 backoff_ms = 500;
             }
             Err(err) => {
@@ -339,7 +344,7 @@ async fn handle_server_message(
                     unknown1: 1,
                     unknown2: "1".into(),
                     package_name: "atvremote".into(),
-                    app_version: "1.2.0".into(),
+                    app_version: "1.2.1".into(),
                 }),
             }),
             ..Default::default()

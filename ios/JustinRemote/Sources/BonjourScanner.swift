@@ -45,11 +45,18 @@ final class BonjourScanner: NSObject, NetServiceBrowserDelegate, NetServiceDeleg
         for data in addrs {
             if let ip = ipv4String(from: data) {
                 let name = sender.name.isEmpty ? ip : sender.name
-                let slug = name.lowercased().map { $0.isLetter || $0.isNumber ? $0 : "-" }
-                let id = String(slug).trimmingCharacters(in: CharacterSet(charactersIn: "-"))
+                let rawSlug = name.unicodeScalars.map { s -> Character in
+                    let v = s.value
+                    let isAsciiAlnum = (v >= 48 && v <= 57) || (v >= 65 && v <= 90) || (v >= 97 && v <= 122)
+                    return isAsciiAlnum ? Character(UnicodeScalar(v)!).lowercased().first! : "-"
+                }
+                let collapsed = String(rawSlug)
+                    .split(separator: "-", omittingEmptySubsequences: true)
+                    .joined(separator: "-")
+                let id = collapsed.isEmpty ? "tv-\(ip.replacingOccurrences(of: ".", with: "-"))" : collapsed
                 let fallbackPort: UInt16 = proto == "samsung_tizen" ? 8002 : (proto == "lg_webos" ? 3001 : 6466)
                 let port = sender.port > 0 ? UInt16(sender.port) : fallbackPort
-                onFound(id.isEmpty ? "tv-\(ip)" : id, name, ip, port, proto)
+                onFound(id, name, ip, port, proto)
                 break
             }
         }

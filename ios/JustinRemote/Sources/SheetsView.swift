@@ -184,13 +184,14 @@ struct PairDeviceSheet: View {
                     }
                     TextField("Tên TV (VD: TV Phòng Khách)", text: $manualName)
                     TextField("Địa chỉ IP (VD: 192.168.1.50)", text: $manualHost)
-                        .keyboardType(.decimalPad)
+                        .keyboardType(.numbersAndPunctuation)
+                        .autocorrectionDisabled()
                     Button("Thêm thiết bị") {
                         let h = manualHost.trimmingCharacters(in: .whitespacesAndNewlines)
                         guard !h.isEmpty else { return }
                         let n = manualName.trimmingCharacters(in: .whitespacesAndNewlines)
                         Task {
-                            await vm.addManualDevice(name: n.isEmpty ? h : n, host: h, proto: manualProto)
+                            await vm.addManualDevice(name: n, host: h, proto: manualProto)
                             manualName = ""
                             manualHost = ""
                         }
@@ -214,7 +215,7 @@ struct PairDeviceSheet: View {
                 ToolbarItem(placement: .navigationBarLeading) {
                     Button("Quét lại") { vm.rescan() }
                 }
-                ToolbarItem(placement: .cancellationAction) {
+                ToolbarItem(placement: .navigationBarTrailing) {
                     Button("Đóng") { isPresented = false }
                 }
             }
