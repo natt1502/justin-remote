@@ -12,7 +12,16 @@
       "localizedDescription": "Điều khiển từ xa Android TV / Google TV, Samsung Tizen và LG webOS với Touchpad, D-pad, gõ tiếng Việt, tích hợp Justin TV và Wake-on-LAN.",
       "iconURL": "https://raw.githubusercontent.com/natt1502/justin-remote/main/ios/JustinRemote/Assets.xcassets/AppIcon.appiconset/AppIcon.png",
       "tintColor": "#E50914",
-      "versions": [],
+      "versions": [
+        {
+          "version": "1.3.1",
+          "date": "2026-12-19T05:10:18Z",
+          "localizedDescription": "Justin Remote v1.3.1 (commit 2467f29).",
+          "downloadURL": "https://github.com/natt1502/justin-remote/releases/download/v1.3.1/JustinRemote-v1.3.1.ipa",
+          "size": 2368752,
+          "minOSVersion": "15.0"
+        }
+      ],
       "appPermissions": {
         "entitlements": [],
         "privacy": {
