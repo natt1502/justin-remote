@@ -60,6 +60,8 @@ final class RemoteViewModel: ObservableObject {
     @Published var justinStatus = JustinPlayerStatus()
     @Published var toastMessage: String?
     @Published var pairingError: String?
+    @Published var availableUpdate: RemoteUpdateInfo?
+    @Published var checkingUpdate = false
 
     private var hubPort: UInt16 = 0
     private var wsTask: URLSessionWebSocketTask?
@@ -86,6 +88,18 @@ final class RemoteViewModel: ObservableObject {
             await triggerSsdpScan()
             await refreshDevices()
             connectWebSocket()
+            await checkForUpdates(manual: false)
+        }
+    }
+
+    func checkForUpdates(manual: Bool = false) async {
+        if manual { checkingUpdate = true }
+        defer { if manual { checkingUpdate = false } }
+        let found = await AppUpdateChecker.checkLatest(force: manual)
+        if let info = found {
+            availableUpdate = info
+        } else if manual {
+            showToast("Bạn đang dùng bản mới nhất (v\(AppUpdateChecker.currentVersion))")
         }
     }
 

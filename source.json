@@ -1,0 +1,24 @@
+{
+  "name": "Justin Remote Repo",
+  "identifier": "vn.justindo.remote.source",
+  "subtitle": "Điều khiển Android TV, Samsung Tizen & LG webOS (Rust Core)",
+  "iconURL": "https://raw.githubusercontent.com/natt1502/justin-remote/main/ios/JustinRemote/Assets.xcassets/AppIcon.appiconset/AppIcon.png",
+  "apps": [
+    {
+      "name": "Justin Remote",
+      "bundleIdentifier": "vn.justindo.remote",
+      "developerName": "Justin Do",
+      "subtitle": "Remote TV mượt mà bằng Rust Core + Wake-on-LAN",
+      "localizedDescription": "Điều khiển từ xa Android TV / Google TV, Samsung Tizen và LG webOS với Touchpad, D-pad, gõ tiếng Việt, tích hợp Justin TV và Wake-on-LAN.",
+      "iconURL": "https://raw.githubusercontent.com/natt1502/justin-remote/main/ios/JustinRemote/Assets.xcassets/AppIcon.appiconset/AppIcon.png",
+      "tintColor": "#E50914",
+      "versions": [],
+      "appPermissions": {
+        "entitlements": [],
+        "privacy": {
+          "NSLocalNetworkUsageDescription": "Justin Remote cần quyền mạng cục bộ để tự tìm và điều khiển mọi TV trong Wi-Fi."
+        }
+      }
+    }
+  ]
+}

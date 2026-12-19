@@ -1,6 +1,8 @@
 import SwiftUI
+import UIKit
 
 struct ContentView: View {
+    @Environment(\.openURL) private var openURL
     @ObservedObject var vm: RemoteViewModel
     @AppStorage("jr_ios_mode") private var mode = "touch"
     @AppStorage("jr_ios_justin_force") private var forceJustin = false
@@ -60,6 +62,39 @@ struct ContentView: View {
         .sheet(isPresented: $showKeyboard) { KeyboardSheet(vm: vm, isPresented: $showKeyboard) }
         .sheet(isPresented: $showPair) { PairDeviceSheet(vm: vm, isPresented: $showPair) }
         .sheet(isPresented: $showPrefs) { prefsSheet }
+        .alert(
+            vm.availableUpdate.map { "Có bản cập nhật mới v\($0.version)" } ?? "Cập nhật",
+            isPresented: Binding(
+                get: { vm.availableUpdate != nil },
+                set: { if !$0 { vm.availableUpdate = nil } }
+            ),
+            presenting: vm.availableUpdate
+        ) { upd in
+            Button("Tải bản mới (.ipa)") {
+                openURL(upd.downloadURL)
+                vm.availableUpdate = nil
+            }
+            Button("Xem ghi chú") {
+                openURL(upd.releasePageURL)
+                vm.availableUpdate = nil
+            }
+            Button("Để sau", role: .cancel) {
+                AppUpdateChecker.markSkipped(upd.version)
+                vm.availableUpdate = nil
+            }
+        } message: { upd in
+            Text(updateMessage(for: upd))
+        }
+    }
+
+    private func updateMessage(for upd: RemoteUpdateInfo) -> String {
+        let sizePart = AppUpdateChecker.formattedSize(upd.sizeBytes)
+        let header = sizePart.isEmpty ? "Phiên bản v\(upd.version) đã sẵn sàng." : "Phiên bản v\(upd.version) (\(sizePart)) đã sẵn sàng."
+        if upd.notes.isEmpty {
+            return header
+        }
+        let clipped = String(upd.notes.prefix(240))
+        return "\(header)\n\n\(clipped)"
     }
 
     private var topBar: some View {
@@ -95,7 +130,17 @@ struct ContentView: View {
                 }
             }
             Button { showPair = true } label: { iconCircle("plus") }
-            Button { showPrefs = true } label: { iconCircle("gearshape") }
+            Button { showPrefs = true } label: {
+                iconCircle("gearshape")
+                    .overlay(alignment: .topTrailing) {
+                        if vm.availableUpdate != nil {
+                            Circle()
+                                .fill(Color.red)
+                                .frame(width: 9, height: 9)
+                                .offset(x: 1, y: -1)
+                        }
+                    }
+            }
         }
     }
 
@@ -333,8 +378,30 @@ struct ContentView: View {
                     Toggle("Luôn hiện thanh Justin TV", isOn: $forceJustin)
                 }
                 Section("Thông tin") {
-                    Text("Justin Remote v1.2.1 (Rust Core)")
+                    Text("Justin Remote v\(AppUpdateChecker.currentVersion) (Rust Core)")
                         .foregroundStyle(.secondary)
+                    Button {
+                        Task { await vm.checkForUpdates(manual: true) }
+                    } label: {
+                        HStack {
+                            Text("Kiểm tra bản cập nhật")
+                            Spacer()
+                            if vm.checkingUpdate {
+                                ProgressView()
+                            }
+                        }
+                    }
+                    .disabled(vm.checkingUpdate)
+                    if let upd = vm.availableUpdate {
+                        Button("Tải bản mới v\(upd.version) (.ipa)") {
+                            openURL(upd.downloadURL)
+                        }
+                        .foregroundStyle(.red)
+                    }
+                    Button("Sao chép nguồn AltStore / SideStore") {
+                        UIPasteboard.general.string = AppUpdateChecker.altSourceURL
+                        vm.showToast("Đã sao chép link nguồn AltStore/SideStore")
+                    }
                     Text("Hỗ trợ: Android TV / Google TV, Samsung Tizen, LG webOS")
                         .font(.caption)
                         .foregroundStyle(.secondary)
