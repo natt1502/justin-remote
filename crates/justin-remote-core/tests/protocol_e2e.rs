@@ -283,6 +283,7 @@ async fn test_mock_android_tv_v2_pairing_remote_ime_and_ws_e2e() {
             auth_token: None,
             last_seen_ms: 0,
             custom_name: false,
+            mac_address: None,
         })
         .unwrap();
 
@@ -397,5 +398,99 @@ async fn test_mock_android_tv_v2_pairing_remote_ime_and_ws_e2e() {
     assert!(saw_vn_text, "Missing Vietnamese UTF-8 text");
     assert!(saw_launch, "Missing RemoteAppLinkLaunchRequest");
 
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+}
+
+#[tokio::test]
+async fn test_patch_mac_and_wake_endpoint() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    async fn http_req(port: u16, method: &str, path: &str, body: Option<&str>) -> (u16, String) {
+        let mut s = tokio::net::TcpStream::connect(("127.0.0.1", port))
+            .await
+            .unwrap();
+        let b = body.unwrap_or("");
+        let req = format!(
+            "{method} {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{b}",
+            b.len()
+        );
+        s.write_all(req.as_bytes()).await.unwrap();
+        let mut resp = Vec::new();
+        s.read_to_end(&mut resp).await.unwrap();
+        let text = String::from_utf8_lossy(&resp).to_string();
+        let status = text
+            .lines()
+            .next()
+            .and_then(|l| l.split_whitespace().nth(1))
+            .and_then(|c| c.parse::<u16>().ok())
+            .unwrap_or(0);
+        let body_out = text
+            .split_once("\r\n\r\n")
+            .map(|(_, b)| b.to_string())
+            .unwrap_or_default();
+        (status, body_out)
+    }
+
+    let tmp_dir = std::env::temp_dir().join(format!(
+        "justin_remote_wol_e2e_{}",
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    let hub = Arc::new(HubContext::init(&tmp_dir, 0, false).unwrap());
+    hub.store
+        .upsert_discovered_with_proto(
+            "wake-tv",
+            "TCL Living",
+            "127.0.0.1",
+            6466,
+            TvProtocol::AndroidTv,
+        )
+        .unwrap();
+
+    let (port, handle) = justin_remote_core::web_hub::serve_on_loopback_ephemeral(hub.clone())
+        .await
+        .unwrap();
+
+    // Invalid MAC rejected
+    let (st_bad, _) = http_req(
+        port,
+        "PATCH",
+        "/api/devices/wake-tv",
+        Some(r#"{"mac_address":"bad"}"#),
+    )
+    .await;
+    assert_eq!(st_bad, 400);
+
+    // Valid MAC normalized & persisted
+    let (st_ok, body_ok) = http_req(
+        port,
+        "PATCH",
+        "/api/devices/wake-tv",
+        Some(r#"{"mac_address":"aa-bb-cc-11-22-33"}"#),
+    )
+    .await;
+    assert_eq!(st_ok, 200);
+    assert!(body_ok.contains(r#""mac_address":"AA:BB:CC:11:22:33""#));
+
+    // Rename keeps MAC intact
+    let (st_ren, body_ren) = http_req(
+        port,
+        "PATCH",
+        "/api/devices/wake-tv",
+        Some(r#"{"name":"TV Phòng Ngủ"}"#),
+    )
+    .await;
+    assert_eq!(st_ren, 200);
+    assert!(body_ren.contains(r#""mac_address":"AA:BB:CC:11:22:33""#));
+    assert!(body_ren.contains("TV Phòng Ngủ"));
+
+    // Wake endpoint sends WoL
+    let (st_wake, body_wake) = http_req(port, "POST", "/api/devices/wake-tv/wake", None).await;
+    assert_eq!(st_wake, 200);
+    assert!(body_wake.contains(r#""wolSent":true"#));
+
+    handle.abort();
     let _ = std::fs::remove_dir_all(&tmp_dir);
 }

@@ -53,6 +53,7 @@ impl HubContext {
                 auth_token: None,
                 last_seen_ms: 0,
                 custom_name: false,
+                mac_address: None,
             });
         }
         start_mdns_discovery(store.clone());
@@ -189,6 +190,7 @@ pub fn build_router(ctx: Arc<HubContext>) -> Router {
             "/api/devices/:id",
             delete(api_delete_device).patch(api_rename_device),
         )
+        .route("/api/devices/:id/wake", post(api_wake_device))
         .route("/api/devices/:id/pair/start", post(api_pair_start))
         .route("/api/devices/:id/pair/finish", post(api_pair_finish))
         .route("/api/justin/:id/status", get(api_justin_status))
@@ -245,12 +247,31 @@ struct AddDeviceBody {
     remote_port: Option<u16>,
     pair_port: Option<u16>,
     companion_port: Option<u16>,
+    mac_address: Option<String>,
 }
 
 async fn api_add_device(
     State(ctx): State<Arc<HubContext>>,
     Json(body): Json<AddDeviceBody>,
 ) -> impl IntoResponse {
+    let mac_address = match body
+        .mac_address
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        Some(raw) => match crate::wol::normalize_mac(raw) {
+            Some(norm) => Some(norm),
+            None => {
+                return (
+                    StatusCode::BAD_REQUEST,
+                    Json(serde_json::json!({"error": "Địa chỉ MAC không hợp lệ (VD: AA:BB:CC:DD:EE:FF)"})),
+                )
+                    .into_response();
+            }
+        },
+        None => None,
+    };
     let host = body.host.trim().to_string();
     let raw_name = body.name.trim();
     let name = if raw_name.is_empty() {
@@ -278,6 +299,7 @@ async fn api_add_device(
         auth_token: None,
         last_seen_ms: 0,
         custom_name,
+        mac_address,
     }) {
         Ok(rec) => {
             if protocol != TvProtocol::AndroidTv {
@@ -340,18 +362,58 @@ async fn api_scan_devices(State(ctx): State<Arc<HubContext>>) -> impl IntoRespon
 }
 
 #[derive(Deserialize)]
-struct RenameDeviceBody {
-    name: String,
+struct UpdateDeviceBody {
+    name: Option<String>,
+    mac_address: Option<String>,
 }
 
 async fn api_rename_device(
     State(ctx): State<Arc<HubContext>>,
     AxumPath(id): AxumPath<String>,
-    Json(body): Json<RenameDeviceBody>,
+    Json(body): Json<UpdateDeviceBody>,
 ) -> impl IntoResponse {
-    match ctx.store.rename(&id, &body.name) {
-        Ok(Some(rec)) => (StatusCode::OK, Json(serde_json::json!(rec))).into_response(),
-        Ok(None) => (
+    if ctx.store.get(&id).is_none() {
+        return (
+            StatusCode::NOT_FOUND,
+            Json(serde_json::json!({"error": "Device not found"})),
+        )
+            .into_response();
+    }
+    if let Some(mac) = body.mac_address.as_deref() {
+        if let Err(e) = ctx.store.set_mac_address(&id, Some(mac)) {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(serde_json::json!({"error": e.to_string()})),
+            )
+                .into_response();
+        }
+    }
+    if let Some(name) = body.name.as_deref() {
+        if let Err(e) = ctx.store.rename(&id, name) {
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(serde_json::json!({"error": e.to_string()})),
+            )
+                .into_response();
+        }
+    }
+    match ctx.store.get(&id) {
+        Some(rec) => (StatusCode::OK, Json(serde_json::json!(rec))).into_response(),
+        None => (
+            StatusCode::NOT_FOUND,
+            Json(serde_json::json!({"error": "Device not found"})),
+        )
+            .into_response(),
+    }
+}
+
+async fn api_wake_device(
+    State(ctx): State<Arc<HubContext>>,
+    AxumPath(id): AxumPath<String>,
+) -> impl IntoResponse {
+    match ctx.remote.wake_device(&id, true).await {
+        Ok(res) => (StatusCode::OK, Json(serde_json::json!(res))).into_response(),
+        Err(crate::CoreError::NotFound(_)) => (
             StatusCode::NOT_FOUND,
             Json(serde_json::json!({"error": "Device not found"})),
         )
@@ -587,6 +649,16 @@ async fn handle_ws(socket: WebSocket, ctx: Arc<HubContext>) {
                         let _ = sink.send(WsMsg::Text(txt)).await;
                     }
                     ClientWsMsg::Key { device_id, code, dir } => {
+                        if code.eq_ignore_ascii_case("POWER") {
+                            let st = ctx.remote.get_state(&device_id).await;
+                            if !st.connected {
+                                if let Ok(res) = ctx.remote.wake_device(&device_id, false).await {
+                                    let toast = serde_json::to_string(&ServerWsMsg::Toast { message: res.message }).unwrap_or_default();
+                                    let _ = sink.send(WsMsg::Text(toast)).await;
+                                }
+                                continue;
+                            }
+                        }
                         if let Some(kc) = keycode_from_name(&code) {
                             let d = direction_from_str(dir.as_deref().unwrap_or("short"));
                             let _ = ctx.remote.send_cmd(&device_id, RemoteCmd::Key { key_code: kc, direction: d }).await;

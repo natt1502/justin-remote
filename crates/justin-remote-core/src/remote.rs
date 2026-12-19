@@ -6,7 +6,7 @@ use crate::proto::remote::{
     RemoteSetActive,
 };
 use crate::proto::{encode_frame, FrameDecoder, FEATURE_MASK_ALL};
-use crate::{lg_webos, samsung_tizen, CoreError, Result};
+use crate::{lg_webos, samsung_tizen, wol, CoreError, Result};
 use prost::Message;
 use rustls::pki_types::ServerName;
 use serde::Serialize;
@@ -34,6 +34,15 @@ pub struct TvRemoteState {
     pub current_app: Option<String>,
     pub ime_active: bool,
     pub last_error: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WakeResult {
+    pub wol_sent: bool,
+    pub key_sent: bool,
+    pub mac_address: Option<String>,
+    pub message: String,
 }
 
 #[derive(Debug, Clone)]
@@ -144,6 +153,100 @@ impl RemoteManager {
             let _ = h.tx.try_send(RemoteCmd::ReleaseAllHolds);
         }
     }
+
+    pub async fn wake_device(&self, device_id: &str, wake_only: bool) -> Result<WakeResult> {
+        let dev = self
+            .store
+            .get(device_id)
+            .ok_or_else(|| CoreError::NotFound(device_id.to_string()))?;
+        let st = self.get_state(device_id).await;
+        if st.connected {
+            if wake_only {
+                let mut wol_sent = false;
+                if let Some(mac) = dev.mac_address.as_deref() {
+                    wol_sent = wol::send_magic_packet(mac, Some(&dev.host)).await.is_ok();
+                }
+                let key_sent = if dev.protocol == TvProtocol::AndroidTv {
+                    self.send_cmd(
+                        device_id,
+                        RemoteCmd::Key {
+                            key_code: 224,
+                            direction: 3,
+                        },
+                    )
+                    .await
+                    .is_ok()
+                } else {
+                    false
+                };
+                return Ok(WakeResult {
+                    wol_sent,
+                    key_sent,
+                    mac_address: dev.mac_address,
+                    message: format!("Đã gửi lệnh đánh thức tới {}", dev.name),
+                });
+            } else {
+                let key_sent = self
+                    .send_cmd(
+                        device_id,
+                        RemoteCmd::Key {
+                            key_code: 26,
+                            direction: 3,
+                        },
+                    )
+                    .await
+                    .is_ok();
+                return Ok(WakeResult {
+                    wol_sent: false,
+                    key_sent,
+                    mac_address: dev.mac_address,
+                    message: format!("Đã gửi lệnh Nguồn tới {}", dev.name),
+                });
+            }
+        }
+
+        let mut wol_sent = false;
+        if let Some(mac) = dev.mac_address.as_deref() {
+            wol_sent = wol::send_magic_packet(mac, Some(&dev.host)).await.is_ok();
+        }
+        self.reconnect_device(device_id).await;
+
+        if wol_sent && dev.protocol == TvProtocol::AndroidTv {
+            let mgr = self.clone();
+            let id = dev.id.clone();
+            tokio::spawn(async move {
+                for _ in 0..20 {
+                    sleep(Duration::from_millis(400)).await;
+                    if mgr.get_state(&id).await.connected {
+                        let _ = mgr
+                            .send_cmd(
+                                &id,
+                                RemoteCmd::Key {
+                                    key_code: 224,
+                                    direction: 3,
+                                },
+                            )
+                            .await;
+                        break;
+                    }
+                }
+            });
+        }
+
+        let message = if wol_sent {
+            format!("Đã gửi tín hiệu bật nguồn (WoL) tới {}…", dev.name)
+        } else if dev.mac_address.is_none() {
+            "TV đang tắt — hãy nhập địa chỉ MAC trong mục Thiết bị (+) để bật nguồn qua mạng (WoL)".into()
+        } else {
+            format!("Không gửi được gói Wake-on-LAN tới {}", dev.name)
+        };
+        Ok(WakeResult {
+            wol_sent,
+            key_sent: false,
+            mac_address: dev.mac_address,
+            message,
+        })
+    }
 }
 
 async fn run_remote_loop(
@@ -155,7 +258,27 @@ async fn run_remote_loop(
     mut rx: mpsc::Receiver<RemoteCmd>,
 ) {
     let mut backoff_ms = 500u64;
+    let mut last_mac_probe: Option<(String, tokio::time::Instant)> = None;
     while let Some(dev) = store.get(&initial_dev.id) {
+        if dev.mac_address.is_none() && dev.host != "127.0.0.1" {
+            let should_probe = match &last_mac_probe {
+                Some((h, at)) => h != &dev.host || at.elapsed() > Duration::from_secs(60),
+                None => true,
+            };
+            if should_probe {
+                last_mac_probe = Some((dev.host.clone(), tokio::time::Instant::now()));
+                let store_c = store.clone();
+                let dev_id = dev.id.clone();
+                let host = dev.host.clone();
+                let proto = dev.protocol;
+                tokio::spawn(async move {
+                    sleep(Duration::from_millis(1500)).await;
+                    if let Some(mac) = wol::discover_mac_for_host(&host, proto).await {
+                        let _ = store_c.set_mac_if_empty(&dev_id, &mac);
+                    }
+                });
+            }
+        }
         if dev.protocol == TvProtocol::AndroidTv && !dev.paired {
             update_state(&state, &events, |s| {
                 s.connected = false;

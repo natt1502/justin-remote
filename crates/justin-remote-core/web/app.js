@@ -118,10 +118,31 @@
       title.textContent = d.name;
       const meta = document.createElement("div");
       meta.className = "pin-label";
-      meta.textContent = `${d.host} · ${d.paired ? "Đã ghép đôi" : "Chưa ghép"}`;
+      const macPart = d.mac_address ? ` · MAC ${d.mac_address}` : "";
+      meta.textContent = `${d.host} · ${d.paired ? "Đã ghép đôi" : "Chưa ghép"}${macPart}`;
       info.appendChild(title);
       info.appendChild(meta);
       row.appendChild(info);
+      const macBtn = document.createElement("button");
+      macBtn.className = "kb-btn ghost";
+      macBtn.textContent = "MAC";
+      macBtn.onclick = async () => {
+        const input = prompt("Nhập địa chỉ MAC của TV để bật nguồn (VD: AA:BB:CC:DD:EE:FF):", d.mac_address || "");
+        if (input === null) return;
+        const res = await fetch(`/api/devices/${encodeURIComponent(d.id)}`, {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ mac_address: input.trim() }),
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) {
+          showToast(data.error || "Địa chỉ MAC không hợp lệ");
+        } else {
+          showToast(input.trim() ? `Đã lưu MAC ${data.mac_address}` : "Đã xóa MAC");
+          await refreshDevices();
+        }
+      };
+      row.appendChild(macBtn);
       const btn = document.createElement("button");
       btn.className = "kb-btn " + (d.paired ? "ghost" : "primary");
       btn.textContent = d.paired ? "Ghép lại" : "Ghép đôi";
@@ -316,15 +337,22 @@
     const protocol = $("addProto").value;
     const name = $("addName").value.trim();
     const host = $("addHost").value.trim();
+    const mac = $("addMac")?.value.trim() || "";
+    const payload = { name, host, protocol };
+    if (mac) payload.mac_address = mac;
     const res = await fetch("/api/devices/add", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ name, host, protocol }),
+      body: JSON.stringify(payload),
     });
     if (res.ok) {
       $("addName").value = "";
       $("addHost").value = "";
+      if ($("addMac")) $("addMac").value = "";
       await refreshDevices();
+    } else {
+      const data = await res.json().catch(() => ({}));
+      showToast(data.error || "Không thể thêm TV");
     }
   };
   $("btnRescan").onclick = async () => {

@@ -82,9 +82,11 @@ struct PairDeviceSheet: View {
     @State private var pin = ""
     @State private var manualName = ""
     @State private var manualHost = ""
+    @State private var manualMac = ""
     @State private var manualProto = "android_tv"
     @State private var renameTarget: TvDevice?
     @State private var renameText = ""
+    @State private var editMacText = ""
 
     var body: some View {
         NavigationView {
@@ -108,11 +110,15 @@ struct PairDeviceSheet: View {
                                 Text("\(dev.host) · \(dev.paired ? "Đã ghép đôi" : "Chưa ghép")")
                                     .font(.caption)
                                     .foregroundStyle(.secondary)
+                                Text(dev.mac_address.map { "MAC: \($0)" } ?? "Chưa có MAC (WoL)")
+                                    .font(.caption2)
+                                    .foregroundStyle(dev.mac_address == nil ? Color.orange.opacity(0.85) : Color.secondary)
                             }
                             Spacer()
                             Button {
                                 renameTarget = dev
                                 renameText = dev.name
+                                editMacText = dev.mac_address ?? ""
                             } label: {
                                 Image(systemName: "pencil")
                             }
@@ -186,24 +192,43 @@ struct PairDeviceSheet: View {
                     TextField("Địa chỉ IP (VD: 192.168.1.50)", text: $manualHost)
                         .keyboardType(.numbersAndPunctuation)
                         .autocorrectionDisabled()
+                    TextField("Địa chỉ MAC (tùy chọn, để bật nguồn)", text: $manualMac)
+                        .textInputAutocapitalization(.characters)
+                        .autocorrectionDisabled()
                     Button("Thêm thiết bị") {
                         let h = manualHost.trimmingCharacters(in: .whitespacesAndNewlines)
                         guard !h.isEmpty else { return }
                         let n = manualName.trimmingCharacters(in: .whitespacesAndNewlines)
+                        let m = manualMac.trimmingCharacters(in: .whitespacesAndNewlines)
                         Task {
-                            await vm.addManualDevice(name: n, host: h, proto: manualProto)
-                            manualName = ""
-                            manualHost = ""
+                            if let err = await vm.addManualDevice(name: n, host: h, proto: manualProto, macAddress: m) {
+                                vm.showToast(err)
+                            } else {
+                                manualName = ""
+                                manualHost = ""
+                                manualMac = ""
+                                vm.showToast("Đã thêm thiết bị")
+                            }
                         }
                     }
                 }
             }
-            .alert("Đổi tên TV", isPresented: Binding(get: { renameTarget != nil }, set: { if !$0 { renameTarget = nil } })) {
-                TextField("Tên mới", text: $renameText)
+            .alert("Sửa TV & MAC bật nguồn", isPresented: Binding(get: { renameTarget != nil }, set: { if !$0 { renameTarget = nil } })) {
+                TextField("Tên TV", text: $renameText)
+                TextField("Địa chỉ MAC (VD: AA:BB:CC:DD:EE:FF)", text: $editMacText)
+                    .textInputAutocapitalization(.characters)
+                    .autocorrectionDisabled()
                 Button("Lưu") {
                     if let target = renameTarget {
                         let newName = renameText
-                        Task { await vm.renameDevice(id: target.id, name: newName) }
+                        let newMac = editMacText
+                        Task {
+                            if let err = await vm.updateDevice(id: target.id, name: newName, macAddress: newMac) {
+                                vm.showToast(err)
+                            } else {
+                                vm.showToast("Đã lưu thông tin TV")
+                            }
+                        }
                     }
                     renameTarget = nil
                 }

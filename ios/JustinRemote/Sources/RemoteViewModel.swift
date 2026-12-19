@@ -10,9 +10,10 @@ struct TvDevice: Codable, Identifiable, Equatable {
     let pair_port: UInt16
     let companion_port: UInt16
     let paired: Bool
+    let mac_address: String?
 
     enum CodingKeys: String, CodingKey {
-        case id, name, host, remote_port, pair_port, companion_port, paired
+        case id, name, host, remote_port, pair_port, companion_port, paired, mac_address
         case protocolType = "protocol"
     }
 
@@ -208,24 +209,52 @@ final class RemoteViewModel: ObservableObject {
         await refreshDevices()
     }
 
-    func addManualDevice(name: String, host: String, proto: String) async {
-        guard let url = baseURL?.appendingPathComponent("api/devices/add") else { return }
+    func addManualDevice(name: String, host: String, proto: String, macAddress: String = "") async -> String? {
+        guard let url = baseURL?.appendingPathComponent("api/devices/add") else { return "Lỗi máy chủ nội bộ" }
         var req = URLRequest(url: url)
         req.httpMethod = "POST"
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        req.httpBody = try? JSONSerialization.data(withJSONObject: ["name": name, "host": host, "protocol": proto])
-        _ = try? await URLSession.shared.data(for: req)
+        var body: [String: Any] = ["name": name, "host": host, "protocol": proto]
+        let macTrim = macAddress.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !macTrim.isEmpty {
+            body["mac_address"] = macTrim
+        }
+        req.httpBody = try? JSONSerialization.data(withJSONObject: body)
+        guard let (data, resp) = try? await URLSession.shared.data(for: req),
+              let http = resp as? HTTPURLResponse else {
+            return "Không thêm được thiết bị"
+        }
+        if http.statusCode != 200 {
+            let err = (try? JSONSerialization.jsonObject(with: data) as? [String: Any])?["error"] as? String
+            return err ?? "Địa chỉ IP/MAC không hợp lệ"
+        }
         await refreshDevices()
+        return nil
     }
 
-    func renameDevice(id: String, name: String) async {
-        guard let url = baseURL?.appendingPathComponent("api/devices/\(id)") else { return }
+    func updateDevice(id: String, name: String? = nil, macAddress: String? = nil) async -> String? {
+        guard let url = baseURL?.appendingPathComponent("api/devices/\(id)") else { return "Lỗi máy chủ nội bộ" }
         var req = URLRequest(url: url)
         req.httpMethod = "PATCH"
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        req.httpBody = try? JSONSerialization.data(withJSONObject: ["name": name])
-        _ = try? await URLSession.shared.data(for: req)
+        var body: [String: Any] = [:]
+        if let n = name { body["name"] = n }
+        if let m = macAddress { body["mac_address"] = m }
+        req.httpBody = try? JSONSerialization.data(withJSONObject: body)
+        guard let (data, resp) = try? await URLSession.shared.data(for: req),
+              let http = resp as? HTTPURLResponse else {
+            return "Không lưu được thay đổi"
+        }
+        if http.statusCode != 200 {
+            let err = (try? JSONSerialization.jsonObject(with: data) as? [String: Any])?["error"] as? String
+            return err ?? "Dữ liệu không hợp lệ"
+        }
         await refreshDevices()
+        return nil
+    }
+
+    func renameDevice(id: String, name: String) async {
+        _ = await updateDevice(id: id, name: name)
     }
 
     func deleteDevice(id: String) async {

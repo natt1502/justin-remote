@@ -1,4 +1,4 @@
-use crate::Result;
+use crate::{CoreError, Result};
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -35,6 +35,8 @@ pub struct DeviceRecord {
     pub last_seen_ms: i64,
     #[serde(default)]
     pub custom_name: bool,
+    #[serde(default)]
+    pub mac_address: Option<String>,
 }
 
 fn default_remote_port() -> u16 {
@@ -89,6 +91,10 @@ impl DeviceStore {
 
     pub fn upsert(&self, mut record: DeviceRecord) -> Result<DeviceRecord> {
         record.last_seen_ms = now_ms();
+        record.mac_address = record
+            .mac_address
+            .as_deref()
+            .and_then(crate::wol::normalize_mac);
         if let Ok(mut guard) = self.devices.write() {
             if let Some(existing) = guard.iter_mut().find(|d| d.id == record.id) {
                 if !existing.custom_name || record.custom_name {
@@ -103,6 +109,9 @@ impl DeviceStore {
                 existing.paired = existing.paired || record.paired;
                 if record.auth_token.is_some() {
                     existing.auth_token = record.auth_token.clone();
+                }
+                if record.mac_address.is_some() {
+                    existing.mac_address = record.mac_address.clone();
                 }
                 existing.last_seen_ms = record.last_seen_ms;
                 record = existing.clone();
@@ -171,6 +180,7 @@ impl DeviceStore {
                     auth_token: None,
                     last_seen_ms: now_ms(),
                     custom_name: false,
+                    mac_address: None,
                 });
             }
             self.persist_locked(&guard)?;
@@ -196,6 +206,49 @@ impl DeviceStore {
             }
         }
         Ok(updated)
+    }
+
+    pub fn set_mac_address(&self, id: &str, mac: Option<&str>) -> Result<Option<DeviceRecord>> {
+        let normalized = match mac.map(str::trim).filter(|s| !s.is_empty()) {
+            Some(raw) => {
+                let norm = crate::wol::normalize_mac(raw)
+                    .ok_or_else(|| CoreError::Protocol("Địa chỉ MAC không hợp lệ (VD: AA:BB:CC:DD:EE:FF)".into()))?;
+                Some(norm)
+            }
+            None => None,
+        };
+        let mut updated = None;
+        if let Ok(mut guard) = self.devices.write() {
+            if let Some(existing) = guard.iter_mut().find(|d| d.id == id) {
+                existing.mac_address = normalized;
+                existing.last_seen_ms = now_ms();
+                updated = Some(existing.clone());
+            }
+            if updated.is_some() {
+                self.persist_locked(&guard)?;
+            }
+        }
+        Ok(updated)
+    }
+
+    pub fn set_mac_if_empty(&self, id: &str, mac: &str) -> Result<bool> {
+        let Some(norm) = crate::wol::normalize_mac(mac) else {
+            return Ok(false);
+        };
+        let mut changed = false;
+        if let Ok(mut guard) = self.devices.write() {
+            if let Some(existing) = guard.iter_mut().find(|d| d.id == id) {
+                if existing.mac_address.is_none() {
+                    existing.mac_address = Some(norm);
+                    existing.last_seen_ms = now_ms();
+                    changed = true;
+                }
+            }
+            if changed {
+                self.persist_locked(&guard)?;
+            }
+        }
+        Ok(changed)
     }
 
     pub fn set_paired(&self, id: &str, paired: bool) -> Result<()> {
@@ -335,6 +388,55 @@ mod tests {
         let dev = store.get("tv-2").unwrap();
         assert_eq!(dev.name, "New Name");
         assert!(!dev.custom_name);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn mac_address_validates_persists_and_clears() {
+        let dir = temp_data_dir("mac_persist");
+        let store = DeviceStore::load_or_init(&dir).unwrap();
+        store
+            .upsert_discovered_with_proto(
+                "tv-mac",
+                "Living TV",
+                "192.168.1.18",
+                6466,
+                TvProtocol::AndroidTv,
+            )
+            .unwrap();
+
+        assert!(store.set_mac_address("tv-mac", Some("bad-mac")).is_err());
+        let saved = store
+            .set_mac_address("tv-mac", Some("d8-c4-97-11-22-33"))
+            .unwrap()
+            .unwrap();
+        assert_eq!(saved.mac_address.as_deref(), Some("D8:C4:97:11:22:33"));
+
+        // set_mac_if_empty must not overwrite user's MAC
+        assert!(!store
+            .set_mac_if_empty("tv-mac", "aa:bb:cc:dd:ee:ff")
+            .unwrap());
+        assert_eq!(
+            store.get("tv-mac").unwrap().mac_address.as_deref(),
+            Some("D8:C4:97:11:22:33")
+        );
+
+        let reloaded = DeviceStore::load_or_init(&dir).unwrap();
+        assert_eq!(
+            reloaded.get("tv-mac").unwrap().mac_address.as_deref(),
+            Some("D8:C4:97:11:22:33")
+        );
+
+        let cleared = reloaded.set_mac_address("tv-mac", Some("")).unwrap().unwrap();
+        assert_eq!(cleared.mac_address, None);
+        assert!(reloaded
+            .set_mac_if_empty("tv-mac", "aa:bb:cc:dd:ee:ff")
+            .unwrap());
+        assert_eq!(
+            reloaded.get("tv-mac").unwrap().mac_address.as_deref(),
+            Some("AA:BB:CC:DD:EE:FF")
+        );
 
         let _ = fs::remove_dir_all(&dir);
     }

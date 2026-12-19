@@ -9,5 +9,6 @@ pub mod proto;
 pub mod remote;
 pub mod samsung_tizen;
 pub mod web_hub;
+pub mod wol;
 
 pub use error::{CoreError, Result};

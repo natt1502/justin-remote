@@ -341,6 +341,8 @@ pub fn keycode_from_name(name: &str) -> Option<i32> {
         "VOLUME_UP" | "VOL_UP" => Some(24),
         "VOLUME_DOWN" | "VOL_DOWN" => Some(25),
         "POWER" => Some(26),
+        "SLEEP" => Some(223),
+        "WAKEUP" | "WAKE" => Some(224),
         "ENTER" => Some(66),
         "DEL" | "BACKSPACE" => Some(67),
         "MENU" => Some(82),
