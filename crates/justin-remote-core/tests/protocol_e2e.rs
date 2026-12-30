@@ -7,8 +7,9 @@ use justin_remote_core::proto::polo::{
     ConfigurationAck, Encoding, Options, OuterMessage, PairingRequestAck, SecretAck,
 };
 use justin_remote_core::proto::remote::{
-    RemoteConfigure, RemoteDeviceInfo, RemoteMessage, RemotePingRequest, RemoteSetActive,
-    RemoteSetVolumeLevel, RemoteStart,
+    RemoteAppInfo, RemoteConfigure, RemoteDeviceInfo, RemoteImeKeyInject, RemoteImeShowRequest,
+    RemoteMessage, RemotePingRequest, RemoteSetActive, RemoteSetVolumeLevel, RemoteStart,
+    RemoteTextFieldStatus,
 };
 use justin_remote_core::proto::{
     encode_frame, FrameDecoder, ENCODING_HEX, FEATURE_MASK_ALL, STATUS_OK,
@@ -492,5 +493,259 @@ async fn test_patch_mac_and_wake_endpoint() {
     assert!(body_wake.contains(r#""wolSent":true"#));
 
     handle.abort();
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+}
+
+#[tokio::test]
+async fn test_auto_text_mode_switches_between_keys_and_ime() {
+    let tmp_dir = std::env::temp_dir().join(format!(
+        "justin_remote_ime_fallback_e2e_{}",
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    let hub = Arc::new(HubContext::init(&tmp_dir, 0, false).unwrap());
+    let server_id = ClientIdentity::load_or_create(&tmp_dir.join("tv_srv")).unwrap();
+    let acceptor = build_mock_tls_acceptor(&server_id);
+
+    let remote_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let remote_port = remote_listener.local_addr().unwrap().port();
+    let (obs_tx, mut obs_rx) = mpsc::channel::<RemoteMessage>(128);
+    let (ctrl_tx, mut ctrl_rx) = mpsc::channel::<RemoteMessage>(16);
+
+    tokio::spawn(async move {
+        let (tcp, _) = remote_listener.accept().await.unwrap();
+        let mut tls = acceptor.accept(tcp).await.unwrap();
+        let mut dec = FrameDecoder::default();
+        let mut buf = [0u8; 4096];
+
+        let cfg = RemoteMessage {
+            remote_configure: Some(RemoteConfigure {
+                code1: 622,
+                device_info: Some(RemoteDeviceInfo {
+                    model: "Stremio TV".into(),
+                    vendor: "Mock".into(),
+                    unknown1: 1,
+                    unknown2: "1".into(),
+                    package_name: "tv".into(),
+                    app_version: "1".into(),
+                }),
+            }),
+            ..Default::default()
+        };
+        tls.write_all(&encode_frame(&cfg)).await.unwrap();
+        let _ = loop {
+            if let Some(f) = dec.next_frame().unwrap() {
+                break f;
+            }
+            let n = tls.read(&mut buf).await.unwrap();
+            dec.push(&buf[..n]);
+        };
+
+        let active = RemoteMessage {
+            remote_set_active: Some(RemoteSetActive { active: 622 }),
+            ..Default::default()
+        };
+        tls.write_all(&encode_frame(&active)).await.unwrap();
+        let _ = loop {
+            if let Some(f) = dec.next_frame().unwrap() {
+                break f;
+            }
+            let n = tls.read(&mut buf).await.unwrap();
+            dec.push(&buf[..n]);
+        };
+
+        // Announce Stremio Origin is focused with NO text field open
+        let app_msg = RemoteMessage {
+            remote_ime_key_inject: Some(RemoteImeKeyInject {
+                app_info: Some(RemoteAppInfo {
+                    counter: 5,
+                    label: "Stremio Origin".into(),
+                    app_package: "app.stremioorigin.tv".into(),
+                }),
+                text_field_status: None,
+            }),
+            ..Default::default()
+        };
+        tls.write_all(&encode_frame(&app_msg)).await.unwrap();
+
+        loop {
+            while let Some(f) = dec.next_frame().unwrap() {
+                let m = RemoteMessage::decode(f.as_slice()).unwrap();
+                let _ = obs_tx.send(m).await;
+            }
+            tokio::select! {
+                n_res = tls.read(&mut buf) => {
+                    let n = n_res.unwrap();
+                    if n == 0 { break; }
+                    dec.push(&buf[..n]);
+                }
+                maybe_out = ctrl_rx.recv() => {
+                    let Some(out) = maybe_out else { break; };
+                    tls.write_all(&encode_frame(&out)).await.unwrap();
+                    tls.flush().await.unwrap();
+                }
+            }
+        }
+    });
+
+    let web_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let web_port = web_listener.local_addr().unwrap().port();
+    let hub_clone = hub.clone();
+    tokio::spawn(async move {
+        let _ = serve_on_listener(web_listener, hub_clone).await;
+    });
+
+    hub.store
+        .upsert(DeviceRecord {
+            id: "stremio-tv".into(),
+            name: "Stremio TV".into(),
+            host: "127.0.0.1".into(),
+            protocol: TvProtocol::AndroidTv,
+            remote_port,
+            pair_port: 0,
+            companion_port: 18788,
+            paired: true,
+            auth_token: None,
+            last_seen_ms: 0,
+            custom_name: false,
+            mac_address: None,
+        })
+        .unwrap();
+
+    let (mut ws, _) = tokio_tungstenite::connect_async(format!("ws://127.0.0.1:{web_port}/ws"))
+        .await
+        .unwrap();
+    ws.send(WsClientMsg::Text(
+        r#"{"type":"select_device","deviceId":"stremio-tv"}"#.into(),
+    ))
+    .await
+    .unwrap();
+
+    // Wait until current_app=app.stremioorigin.tv arrives on WS
+    let mut saw_app = false;
+    for _ in 0..8 {
+        if let Some(Ok(WsClientMsg::Text(txt))) = ws.next().await {
+            if txt.contains("app.stremioorigin.tv") {
+                saw_app = true;
+                break;
+            }
+        }
+    }
+    assert!(saw_app, "Expected app.stremioorigin.tv state");
+
+    // 1. Send auto text with submit=true while ime_active=false on Stremio Origin
+    ws.send(WsClientMsg::Text(
+        r#"{"type":"text","deviceId":"stremio-tv","value":"Bác Sĩ","mode":"auto","submit":true}"#
+            .into(),
+    ))
+    .await
+    .unwrap();
+
+    let mut short_keys = Vec::new();
+    let mut saw_batch_while_closed = false;
+    while let Ok(Some(m)) =
+        tokio::time::timeout(std::time::Duration::from_millis(500), obs_rx.recv()).await
+    {
+        if m.remote_ime_batch_edit.is_some() {
+            saw_batch_while_closed = true;
+        }
+        if let Some(k) = m.remote_key_inject {
+            if k.direction == 3 {
+                short_keys.push(k.key_code);
+            }
+        }
+    }
+    assert!(!saw_batch_while_closed, "Must NOT send IME batch when IME closed");
+    // Expected folded "Bac Si": B=30, a=29, c=31, ' '=62, S=47, i=37 (no digits 7..=16, no ENTER 66)
+    assert_eq!(short_keys, vec![30, 29, 31, 62, 47, 37]);
+
+    // 2. Open IME field with counter_field=77
+    ctrl_tx
+        .send(RemoteMessage {
+            remote_ime_show_request: Some(RemoteImeShowRequest {
+                remote_text_field_status: Some(RemoteTextFieldStatus {
+                    counter_field: 77,
+                    value: String::new(),
+                    start: 0,
+                    end: 0,
+                    int5: 1,
+                    label: "Search".into(),
+                }),
+            }),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+
+    let mut saw_ime_true = false;
+    for _ in 0..8 {
+        if let Some(Ok(WsClientMsg::Text(txt))) = ws.next().await {
+            if txt.contains("\"imeActive\":true") {
+                saw_ime_true = true;
+                break;
+            }
+        }
+    }
+    assert!(saw_ime_true, "Expected imeActive:true");
+
+    ws.send(WsClientMsg::Text(
+        r#"{"type":"text","deviceId":"stremio-tv","value":"Tiếng Việt","mode":"auto"}"#.into(),
+    ))
+    .await
+    .unwrap();
+
+    let mut got_ime_counters = None;
+    while let Ok(Some(m)) =
+        tokio::time::timeout(std::time::Duration::from_millis(300), obs_rx.recv()).await
+    {
+        if let Some(b) = m.remote_ime_batch_edit {
+            got_ime_counters = Some((b.ime_counter, b.field_counter));
+            break;
+        }
+    }
+    assert_eq!(got_ime_counters, Some((5, 77)));
+
+    // 3. Close IME field (remote_text_field_status: None) -> Auto falls back to Keys
+    ctrl_tx
+        .send(RemoteMessage {
+            remote_ime_show_request: Some(RemoteImeShowRequest {
+                remote_text_field_status: None,
+            }),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+
+    let mut saw_ime_false = false;
+    for _ in 0..8 {
+        if let Some(Ok(WsClientMsg::Text(txt))) = ws.next().await {
+            if txt.contains("\"imeActive\":false") {
+                saw_ime_false = true;
+                break;
+            }
+        }
+    }
+    assert!(saw_ime_false, "Expected imeActive:false after close");
+
+    ws.send(WsClientMsg::Text(
+        r#"{"type":"text","deviceId":"stremio-tv","value":"ab","mode":"auto"}"#.into(),
+    ))
+    .await
+    .unwrap();
+
+    let mut keys_after_close = Vec::new();
+    while let Ok(Some(m)) =
+        tokio::time::timeout(std::time::Duration::from_millis(300), obs_rx.recv()).await
+    {
+        if let Some(k) = m.remote_key_inject {
+            if k.direction == 3 {
+                keys_after_close.push(k.key_code);
+            }
+        }
+    }
+    assert_eq!(keys_after_close, vec![29, 30]);
+
     let _ = std::fs::remove_dir_all(&tmp_dir);
 }

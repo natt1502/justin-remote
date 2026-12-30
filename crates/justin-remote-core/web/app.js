@@ -320,9 +320,19 @@
     const val = $("kbInput").value;
     if (!val) return;
     feedback();
-    sendWs({ type: "text", deviceId: selectedId, value: val, mode: "ime" });
+    sendWs({ type: "text", deviceId: selectedId, value: val, mode: "auto", submit: false });
     $("kbInput").value = "";
   };
+  const btnSendKeys = $("btnSendKeys");
+  if (btnSendKeys) {
+    btnSendKeys.onclick = () => {
+      const val = $("kbInput").value;
+      if (!val) return;
+      feedback();
+      sendWs({ type: "text", deviceId: selectedId, value: val, mode: "keys", submit: false });
+      $("kbInput").value = "";
+    };
+  }
   $("btnSearchJustin").onclick = () => {
     const val = $("kbInput").value.trim();
     if (!val) return;

@@ -178,7 +178,7 @@ fn cmd_to_json(cmd: RemoteCmd) -> Option<String> {
                 .to_string(),
             )
         }
-        RemoteCmd::Text(text) => {
+        RemoteCmd::Text { text, .. } => {
             let nfc: String = text.nfc().collect();
             if nfc.is_empty() {
                 return None;
@@ -238,7 +238,12 @@ mod tests {
     #[test]
     fn test_samsung_text_payload_normalizes_nfc() {
         let decomposed = "Hoa\u{0300}ng Ho\u{0302}n";
-        let out = cmd_to_json(RemoteCmd::Text(decomposed.into())).unwrap();
+        let out = cmd_to_json(RemoteCmd::Text {
+            text: decomposed.into(),
+            mode: crate::remote::TextMode::Auto,
+            submit: false,
+        })
+        .unwrap();
         let val: serde_json::Value = serde_json::from_str(&out).unwrap();
         let b64 = val.pointer("/params/Cmd").unwrap().as_str().unwrap();
         let decoded = String::from_utf8(B64.decode(b64).unwrap()).unwrap();

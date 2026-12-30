@@ -18,6 +18,15 @@ struct KeyboardSheet: View {
                         text = ""
                     }
 
+                Text(
+                    vm.remoteState.imeActive
+                        ? "Ô nhập TV đang mở · Hỗ trợ tiếng Việt có dấu"
+                        : "App dùng bàn phím riêng (Stremio/TV) · Tự động gõ từng phím"
+                )
+                .font(.caption)
+                .foregroundStyle(vm.remoteState.imeActive ? Color.green : Color.secondary)
+                .frame(maxWidth: .infinity, alignment: .leading)
+
                 HStack(spacing: 8) {
                     RepeatableKeyButton(onTick: { vm.sendKey("DEL") }) {
                         Label("Xóa", systemImage: "delete.left")
@@ -29,10 +38,16 @@ struct KeyboardSheet: View {
                     }
 
                     Button("Gửi chữ") {
-                        vm.sendText(text, mode: "ime")
+                        vm.sendText(text, mode: "auto")
                         text = ""
                     }
                     .buttonStyle(.borderedProminent)
+
+                    Button("Gõ phím") {
+                        vm.sendText(text, mode: "keys")
+                        text = ""
+                    }
+                    .buttonStyle(.bordered)
 
                     Button("Gửi & Tìm") {
                         vm.sendTextAndSubmit(text)

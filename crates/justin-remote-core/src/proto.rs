@@ -7,6 +7,8 @@ pub const STATUS_OK: i32 = 200;
 pub const ROLE_INPUT: i32 = 1;
 pub const ENCODING_HEX: i32 = 3;
 pub const FEATURE_MASK_ALL: i32 = 615; // PING(1) | KEY(2) | IME(4) | POWER(32) | VOLUME(64) | APP_LINK(512)
+pub const KEYCODE_SHIFT_LEFT: i32 = 59;
+pub const KEYCODE_ENTER: i32 = 66;
 
 pub mod polo {
     use prost::Message;
@@ -372,6 +374,57 @@ pub fn direction_from_str(dir: &str) -> i32 {
     }
 }
 
+pub fn fold_vietnamese_ascii(input: &str) -> String {
+    use unicode_normalization::UnicodeNormalization;
+    let mut out = String::with_capacity(input.len());
+    for ch in input.nfd() {
+        match ch {
+            '\u{0300}'..='\u{036F}' => continue,
+            'đ' => out.push('d'),
+            'Đ' => out.push('D'),
+            c if c.is_ascii() => out.push(c),
+            _ => {}
+        }
+    }
+    out
+}
+
+pub fn char_to_android_key(ch: char) -> Option<(i32, bool)> {
+    match ch {
+        '0'..='9' => Some((7 + (ch as i32 - '0' as i32), false)),
+        'a'..='z' => Some((29 + (ch as i32 - 'a' as i32), false)),
+        'A'..='Z' => Some((29 + (ch as i32 - 'A' as i32), true)),
+        ' ' => Some((62, false)),
+        ',' => Some((55, false)),
+        '.' => Some((56, false)),
+        '-' => Some((69, false)),
+        '_' => Some((69, true)),
+        '=' => Some((70, false)),
+        '+' => Some((81, false)),
+        '[' => Some((71, false)),
+        ']' => Some((72, false)),
+        '\\' => Some((73, false)),
+        ';' => Some((74, false)),
+        ':' => Some((74, true)),
+        '\'' => Some((75, false)),
+        '"' => Some((75, true)),
+        '/' => Some((76, false)),
+        '?' => Some((76, true)),
+        '@' => Some((77, false)),
+        '*' => Some((17, false)),
+        '#' => Some((18, false)),
+        '!' => Some((8, true)),
+        '$' => Some((11, true)),
+        '%' => Some((12, true)),
+        '&' => Some((14, true)),
+        '(' => Some((16, true)),
+        ')' => Some((7, true)),
+        '\n' => Some((KEYCODE_ENTER, false)),
+        '\x08' => Some((67, false)),
+        _ => None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -409,5 +462,28 @@ mod tests {
         prost::encode_length_delimiter(MAX_FRAME_LEN + 1, &mut hdr).unwrap();
         bad.push(&hdr);
         assert!(bad.next_frame().is_err());
+    }
+
+    #[test]
+    fn test_fold_vietnamese_ascii_and_char_to_android_key() {
+        assert_eq!(
+            fold_vietnamese_ascii("Bác Sĩ X — Đất Rừng 2026"),
+            "Bac Si X  Dat Rung 2026"
+        );
+        assert_eq!(char_to_android_key('a'), Some((29, false)));
+        assert_eq!(char_to_android_key('Z'), Some((54, true)));
+        assert_eq!(char_to_android_key('0'), Some((7, false)));
+        assert_eq!(char_to_android_key('9'), Some((16, false)));
+        assert_eq!(char_to_android_key(' '), Some((62, false)));
+        assert_eq!(char_to_android_key('@'), Some((77, false)));
+        assert_eq!(char_to_android_key('_'), Some((69, true)));
+        // Ensure no ASCII letter ever maps to digit keycodes 7..=16
+        for ch in ('a'..='z').chain('A'..='Z') {
+            let (kc, _) = char_to_android_key(ch).expect("letter mapping");
+            assert!(
+                (29..=54).contains(&kc),
+                "letter '{ch}' mapped to unexpected keycode {kc}"
+            );
+        }
     }
 }

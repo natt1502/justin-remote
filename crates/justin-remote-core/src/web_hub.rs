@@ -4,7 +4,7 @@ use crate::discovery::{local_lan_ipv4, start_mdns_discovery, start_ssdp_scan};
 use crate::justin_companion;
 use crate::pairing::PairingManager;
 use crate::proto::{direction_from_str, keycode_from_name};
-use crate::remote::{RemoteCmd, RemoteManager};
+use crate::remote::{RemoteCmd, RemoteManager, TextMode};
 use crate::Result;
 use axum::extract::ws::{Message as WsMsg, WebSocket, WebSocketUpgrade};
 use axum::extract::{ConnectInfo, Path as AxumPath, State};
@@ -544,6 +544,8 @@ enum ClientWsMsg {
         device_id: String,
         value: String,
         mode: Option<String>,
+        #[serde(default)]
+        submit: bool,
     },
     LaunchApp {
         #[serde(rename = "deviceId")]
@@ -664,7 +666,7 @@ async fn handle_ws(socket: WebSocket, ctx: Arc<HubContext>) {
                             let _ = ctx.remote.send_cmd(&device_id, RemoteCmd::Key { key_code: kc, direction: d }).await;
                         }
                     }
-                    ClientWsMsg::Text { device_id, value, mode } => {
+                    ClientWsMsg::Text { device_id, value, mode, submit } => {
                         if mode.as_deref() == Some("justin_search") {
                             if let Some(dev) = ctx.store.get(&device_id) {
                                 let payload = serde_json::json!({"action": "search", "query": value});
@@ -674,7 +676,22 @@ async fn handle_ws(socket: WebSocket, ctx: Arc<HubContext>) {
                                 }
                             }
                         } else {
-                            let _ = ctx.remote.send_cmd(&device_id, RemoteCmd::Text(value)).await;
+                            let parsed_mode = match mode.as_deref() {
+                                Some("keys") => TextMode::Keys,
+                                Some("ime") => TextMode::Ime,
+                                _ => TextMode::Auto,
+                            };
+                            let _ = ctx
+                                .remote
+                                .send_cmd(
+                                    &device_id,
+                                    RemoteCmd::Text {
+                                        text: value,
+                                        mode: parsed_mode,
+                                        submit,
+                                    },
+                                )
+                                .await;
                         }
                     }
                     ClientWsMsg::LaunchApp { device_id, link } => {

@@ -212,7 +212,7 @@ fn cmd_to_ssap(cmd: RemoteCmd, req_id: u32, muted: &mut bool) -> Option<String> 
                 .to_string(),
             )
         }
-        RemoteCmd::Text(text) => {
+        RemoteCmd::Text { text, .. } => {
             let nfc: String = text.nfc().collect();
             if nfc.is_empty() {
                 return None;
@@ -270,7 +270,16 @@ mod tests {
         )
         .unwrap();
         assert!(vol.contains("ssap://audio/volumeUp"));
-        let txt = cmd_to_ssap(RemoteCmd::Text("Hoa\u{0300}ng".into()), 3, &mut muted).unwrap();
+        let txt = cmd_to_ssap(
+            RemoteCmd::Text {
+                text: "Hoa\u{0300}ng".into(),
+                mode: crate::remote::TextMode::Auto,
+                submit: false,
+            },
+            3,
+            &mut muted,
+        )
+        .unwrap();
         assert!(txt.contains("Hoàng"));
     }
 }

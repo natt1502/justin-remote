@@ -34,6 +34,7 @@ struct TvRemoteState: Codable {
     var volumeMax: Int?
     var volumeMuted: Bool?
     var currentApp: String?
+    var imeActive: Bool = false
     var lastError: String?
 }
 
@@ -143,21 +144,22 @@ final class RemoteViewModel: ObservableObject {
         sendWs(["type": "key", "deviceId": selectedId, "code": code, "dir": dir])
     }
 
-    func sendText(_ value: String, mode: String) {
+    func sendText(_ value: String, mode: String = "auto", submit: Bool = false) {
         guard !selectedId.isEmpty, !value.isEmpty else { return }
-        Haptics.tap()
-        sendWs(["type": "text", "deviceId": selectedId, "value": value, "mode": mode])
+        Haptics.tap(strong: submit)
+        sendWs([
+            "type": "text",
+            "deviceId": selectedId,
+            "value": value,
+            "mode": mode,
+            "submit": submit,
+        ])
     }
 
     func sendTextAndSubmit(_ value: String) {
         let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !selectedId.isEmpty, !trimmed.isEmpty else { return }
-        Haptics.tap(strong: true)
-        sendWs(["type": "text", "deviceId": selectedId, "value": trimmed, "mode": "ime"])
-        Task {
-            try? await Task.sleep(nanoseconds: 140_000_000)
-            sendKey("ENTER")
-        }
+        sendText(trimmed, mode: "auto", submit: true)
     }
 
     func launchApp(_ link: String) {

@@ -5,7 +5,10 @@ use crate::proto::remote::{
     RemoteImeBatchEdit, RemoteImeObject, RemoteKeyInject, RemoteMessage, RemotePingResponse,
     RemoteSetActive,
 };
-use crate::proto::{encode_frame, FrameDecoder, FEATURE_MASK_ALL};
+use crate::proto::{
+    char_to_android_key, encode_frame, fold_vietnamese_ascii, FrameDecoder, FEATURE_MASK_ALL,
+    KEYCODE_ENTER, KEYCODE_SHIFT_LEFT,
+};
 use crate::{lg_webos, samsung_tizen, wol, CoreError, Result};
 use prost::Message;
 use rustls::pki_types::ServerName;
@@ -45,10 +48,25 @@ pub struct WakeResult {
     pub message: String,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum TextMode {
+    #[default]
+    Auto,
+    Ime,
+    Keys,
+}
+
 #[derive(Debug, Clone)]
 pub enum RemoteCmd {
-    Key { key_code: i32, direction: i32 },
-    Text(String),
+    Key {
+        key_code: i32,
+        direction: i32,
+    },
+    Text {
+        text: String,
+        mode: TextMode,
+        submit: bool,
+    },
     LaunchApp(String),
     ReleaseAllHolds,
 }
@@ -375,6 +393,10 @@ async fn connect_and_serve(
         configured: false,
         ime_counter: 0,
         field_counter: 0,
+        has_ime_counter: false,
+        has_field_counter: false,
+        ime_active: false,
+        current_app: None,
         state,
         events,
     };
@@ -396,7 +418,7 @@ async fn connect_and_serve(
             maybe_cmd = rx.recv() => {
                 let Some(cmd) = maybe_cmd else {
                     if let Some(kc) = active_hold_key.take() {
-                        let _ = send_remote_cmd(&mut tls, RemoteCmd::Key { key_code: kc, direction: 2 }, ctx.ime_counter, ctx.field_counter).await;
+                        let _ = send_remote_cmd(&mut tls, RemoteCmd::Key { key_code: kc, direction: 2 }, &ctx).await;
                     }
                     return Ok(true);
                 };
@@ -406,21 +428,21 @@ async fn connect_and_serve(
                 match cmd {
                     RemoteCmd::ReleaseAllHolds => {
                         if let Some(kc) = active_hold_key.take() {
-                            send_remote_cmd(&mut tls, RemoteCmd::Key { key_code: kc, direction: 2 }, ctx.ime_counter, ctx.field_counter).await?;
+                            send_remote_cmd(&mut tls, RemoteCmd::Key { key_code: kc, direction: 2 }, &ctx).await?;
                         }
                     }
                     RemoteCmd::Key { key_code, direction: 1 } => {
                         active_hold_key = Some(key_code);
-                        send_remote_cmd(&mut tls, RemoteCmd::Key { key_code, direction: 1 }, ctx.ime_counter, ctx.field_counter).await?;
+                        send_remote_cmd(&mut tls, RemoteCmd::Key { key_code, direction: 1 }, &ctx).await?;
                     }
                     RemoteCmd::Key { key_code, direction: 2 } => {
                         if active_hold_key == Some(key_code) {
                             active_hold_key = None;
                         }
-                        send_remote_cmd(&mut tls, RemoteCmd::Key { key_code, direction: 2 }, ctx.ime_counter, ctx.field_counter).await?;
+                        send_remote_cmd(&mut tls, RemoteCmd::Key { key_code, direction: 2 }, &ctx).await?;
                     }
                     other => {
-                        send_remote_cmd(&mut tls, other, ctx.ime_counter, ctx.field_counter).await?;
+                        send_remote_cmd(&mut tls, other, &ctx).await?;
                     }
                 }
             }
@@ -433,6 +455,10 @@ struct ServerSessionCtx<'a> {
     configured: bool,
     ime_counter: i32,
     field_counter: i32,
+    has_ime_counter: bool,
+    has_field_counter: bool,
+    ime_active: bool,
+    current_app: Option<String>,
     state: &'a Arc<Mutex<TvRemoteState>>,
     events: &'a broadcast::Sender<TvRemoteState>,
 }
@@ -446,6 +472,10 @@ async fn handle_server_message(
     let configured = &mut ctx.configured;
     let ime_counter = &mut ctx.ime_counter;
     let field_counter = &mut ctx.field_counter;
+    let has_ime_counter = &mut ctx.has_ime_counter;
+    let has_field_counter = &mut ctx.has_field_counter;
+    let ime_active = &mut ctx.ime_active;
+    let current_app = &mut ctx.current_app;
     let state = ctx.state;
     let events = ctx.events;
     if let Some(cfg) = msg.remote_configure {
@@ -467,7 +497,7 @@ async fn handle_server_message(
                     unknown1: 1,
                     unknown2: "1".into(),
                     package_name: "atvremote".into(),
-                    app_version: "1.2.1".into(),
+                    app_version: "1.3.2".into(),
                 }),
             }),
             ..Default::default()
@@ -507,38 +537,94 @@ async fn handle_server_message(
         })
         .await;
     } else if let Some(inject) = msg.remote_ime_key_inject {
+        let mut app_changed = false;
         if let Some(app) = inject.app_info {
             if app.counter != 0 {
                 *ime_counter = app.counter;
+                *has_ime_counter = true;
             }
-            let pkg = app.app_package;
-            update_state(state, events, |s| {
-                if !pkg.is_empty() {
-                    s.current_app = Some(pkg);
+            if !app.app_package.is_empty() {
+                if current_app.as_deref() != Some(app.app_package.as_str()) {
+                    app_changed = true;
                 }
-            })
-            .await;
+                *current_app = Some(app.app_package);
+            }
         }
         if let Some(tf) = inject.text_field_status {
-            if tf.counter_field != 0 {
-                *field_counter = tf.counter_field;
-            }
+            *field_counter = tf.counter_field;
+            *has_field_counter = tf.counter_field != 0;
+            *ime_active = true;
+        } else if app_changed {
+            *ime_active = false;
         }
+        let next_app = current_app.clone();
+        let next_ime = *ime_active;
+        update_state(state, events, |s| {
+            s.current_app = next_app;
+            s.ime_active = next_ime;
+        })
+        .await;
     } else if let Some(show) = msg.remote_ime_show_request {
         if let Some(tf) = show.remote_text_field_status {
             *field_counter = tf.counter_field;
+            *has_field_counter = true;
+            *ime_active = true;
+        } else {
+            *ime_active = false;
         }
+        let next_ime = *ime_active;
         update_state(state, events, |s| {
-            s.ime_active = true;
+            s.ime_active = next_ime;
         })
         .await;
     } else if let Some(batch) = msg.remote_ime_batch_edit {
-        if *ime_counter == 0 {
+        if !*has_ime_counter && batch.ime_counter != 0 {
             *ime_counter = batch.ime_counter;
         }
-        if *field_counter == 0 {
+        if !*has_field_counter && batch.field_counter != 0 {
             *field_counter = batch.field_counter;
         }
+    }
+    Ok(())
+}
+
+async fn send_text_as_keystrokes(tls: &mut TlsStream<TcpStream>, text: &str) -> Result<()> {
+    let folded = fold_vietnamese_ascii(text);
+    for ch in folded.chars() {
+        let Some((key_code, needs_shift)) = char_to_android_key(ch) else {
+            continue;
+        };
+        if needs_shift {
+            let shift_down = RemoteMessage {
+                remote_key_inject: Some(RemoteKeyInject {
+                    key_code: KEYCODE_SHIFT_LEFT,
+                    direction: 1,
+                }),
+                ..Default::default()
+            };
+            send_remote(tls, &shift_down).await?;
+            sleep(Duration::from_millis(10)).await;
+        }
+        let key_tap = RemoteMessage {
+            remote_key_inject: Some(RemoteKeyInject {
+                key_code,
+                direction: 3,
+            }),
+            ..Default::default()
+        };
+        send_remote(tls, &key_tap).await?;
+        if needs_shift {
+            sleep(Duration::from_millis(10)).await;
+            let shift_up = RemoteMessage {
+                remote_key_inject: Some(RemoteKeyInject {
+                    key_code: KEYCODE_SHIFT_LEFT,
+                    direction: 2,
+                }),
+                ..Default::default()
+            };
+            send_remote(tls, &shift_up).await?;
+        }
+        sleep(Duration::from_millis(25)).await;
     }
     Ok(())
 }
@@ -546,49 +632,79 @@ async fn handle_server_message(
 async fn send_remote_cmd(
     tls: &mut TlsStream<TcpStream>,
     cmd: RemoteCmd,
-    ime_counter: i32,
-    field_counter: i32,
+    ctx: &ServerSessionCtx<'_>,
 ) -> Result<()> {
-    let msg = match cmd {
+    match cmd {
         RemoteCmd::Key {
             key_code,
             direction,
-        } => RemoteMessage {
-            remote_key_inject: Some(RemoteKeyInject {
-                key_code,
-                direction,
-            }),
-            ..Default::default()
-        },
-        RemoteCmd::Text(text) => {
+        } => {
+            let msg = RemoteMessage {
+                remote_key_inject: Some(RemoteKeyInject {
+                    key_code,
+                    direction,
+                }),
+                ..Default::default()
+            };
+            send_remote(tls, &msg).await
+        }
+        RemoteCmd::Text { text, mode, submit } => {
             let nfc: String = text.nfc().collect();
             if nfc.is_empty() {
                 return Ok(());
             }
-            let utf16_len = nfc.encode_utf16().count() as i32;
-            RemoteMessage {
-                remote_ime_batch_edit: Some(RemoteImeBatchEdit {
-                    ime_counter,
-                    field_counter,
-                    edit_info: vec![RemoteEditInfo {
-                        insert: 1,
-                        text_field_status: Some(RemoteImeObject {
-                            start: utf16_len,
-                            end: utf16_len,
-                            value: nfc,
-                        }),
-                    }],
-                }),
-                ..Default::default()
+            let use_keys = match mode {
+                TextMode::Keys => true,
+                TextMode::Ime => false,
+                TextMode::Auto => !ctx.ime_active,
+            };
+            if use_keys {
+                send_text_as_keystrokes(tls, &nfc).await?;
+            } else {
+                let utf16_len = nfc.encode_utf16().count() as i32;
+                let msg = RemoteMessage {
+                    remote_ime_batch_edit: Some(RemoteImeBatchEdit {
+                        ime_counter: ctx.ime_counter,
+                        field_counter: ctx.field_counter,
+                        edit_info: vec![RemoteEditInfo {
+                            insert: 1,
+                            text_field_status: Some(RemoteImeObject {
+                                start: utf16_len,
+                                end: utf16_len,
+                                value: nfc,
+                            }),
+                        }],
+                    }),
+                    ..Default::default()
+                };
+                send_remote(tls, &msg).await?;
             }
+            if submit {
+                let is_stremio_origin_custom_kb =
+                    !ctx.ime_active && ctx.current_app.as_deref() == Some("app.stremioorigin.tv");
+                if !is_stremio_origin_custom_kb {
+                    sleep(Duration::from_millis(80)).await;
+                    let enter = RemoteMessage {
+                        remote_key_inject: Some(RemoteKeyInject {
+                            key_code: KEYCODE_ENTER,
+                            direction: 3,
+                        }),
+                        ..Default::default()
+                    };
+                    send_remote(tls, &enter).await?;
+                }
+            }
+            Ok(())
         }
-        RemoteCmd::LaunchApp(app_link) => RemoteMessage {
-            remote_app_link_launch_request: Some(RemoteAppLinkLaunchRequest { app_link }),
-            ..Default::default()
-        },
-        RemoteCmd::ReleaseAllHolds => return Ok(()),
-    };
-    send_remote(tls, &msg).await
+        RemoteCmd::LaunchApp(app_link) => {
+            let msg = RemoteMessage {
+                remote_app_link_launch_request: Some(RemoteAppLinkLaunchRequest { app_link }),
+                ..Default::default()
+            };
+            send_remote(tls, &msg).await
+        }
+        RemoteCmd::ReleaseAllHolds => Ok(()),
+    }
 }
 
 async fn send_remote(tls: &mut TlsStream<TcpStream>, msg: &RemoteMessage) -> Result<()> {
